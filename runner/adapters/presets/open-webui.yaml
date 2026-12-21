@@ -1,0 +1,25 @@
+# Reference GenericWebAdapter selector profile for Open WebUI chat UI.
+# Adjust selectors if your Open WebUI version uses different DOM attributes.
+
+login:
+  username_selector: 'input[type="email"], input[autocomplete="username"]'
+  password_selector: 'input[type="password"]'
+  submit_selector: 'button[type="submit"]'
+  ready_selector: '#chat-input, textarea[placeholder]'
+
+controls:
+  model_selector: '#model-selector'
+  effort_selector: ''
+  new_chat_selector: '#sidebar-new-chat-button'
+
+chat:
+  input_selector: '#chat-input, textarea'
+  send_selector: '#send-message-button, button[type="submit"]'
+  assistant_message_selector: '.chat-assistant .prose, [data-role="assistant"]'
+  done_selector: ''
+  idle_wait_ms: 2500
+
+sse:
+  url_pattern: '/api/chat/completions'
+  event_type_field: 'type'
+  delta_field: 'content'

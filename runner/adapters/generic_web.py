@@ -1,0 +1,177 @@
+"""Configurable CSS-selector Web SiteAdapter for connecting external AI Agent UIs."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from adapters.base import AdapterConfig, SiteAdapter
+
+DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
+    "login": {
+        "username_selector": 'input[name="username"], input[type="text"]',
+        "password_selector": 'input[name="password"], input[type="password"]',
+        "submit_selector": 'button[type="submit"]',
+        "ready_selector": "textarea, [contenteditable='true']",
+    },
+    "controls": {
+        "model_selector": 'select[name="model"]',
+        "effort_selector": 'select[name="reasoning_effort"]',
+        "new_chat_selector": "",
+    },
+    "chat": {
+        "input_selector": "textarea",
+        "send_selector": 'button[type="submit"]',
+        "assistant_message_selector": ".assistant-message",
+        "done_selector": "",
+        "idle_wait_ms": 1500,
+    },
+    "sse": {
+        "url_pattern": "/api/chat",
+        "event_type_field": "type",
+        "delta_field": "delta",
+    },
+}
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged: dict[str, Any] = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], val)
+        else:
+            merged[key] = val
+    return merged
+
+
+def load_generic_web_profile(config_path: str | Path | None = None) -> dict[str, Any]:
+    """Load selector profile from JSON or YAML file; falls back to safe defaults."""
+    resolved = config_path or os.environ.get("GENERIC_WEB_ADAPTER_CONFIG", "").strip()
+    if not resolved:
+        return _deep_merge(DEFAULT_GENERIC_SELECTORS, {})
+    path = Path(resolved)
+    if not path.is_file():
+        raise FileNotFoundError(f"GenericWebAdapter config file not found: {path}")
+    raw_text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() in (".yaml", ".yml"):
+        parsed = yaml.safe_load(raw_text)
+    else:
+        parsed = json.loads(raw_text)
+    if parsed is None:
+        return _deep_merge(DEFAULT_GENERIC_SELECTORS, {})
+    if not isinstance(parsed, dict):
+        raise ValueError("GenericWebAdapter config root must be a JSON/YAML object")
+    return _deep_merge(DEFAULT_GENERIC_SELECTORS, parsed)
+
+
+class GenericWebAdapter(SiteAdapter):
+    """Selector-driven adapter template for quickly onboarding third-party Web Agents.
+
+    Configure via `config.extra["profile"]`, `config.extra["config_path"]`,
+    or environment variable `GENERIC_WEB_ADAPTER_CONFIG` (JSON/YAML).
+    """
+
+    site_key = "generic_web"
+
+    def __init__(self, config: AdapterConfig) -> None:
+        super().__init__(config)
+        if isinstance(config.extra.get("profile"), dict):
+            self.profile = _deep_merge(DEFAULT_GENERIC_SELECTORS, config.extra["profile"])
+        else:
+            self.profile = load_generic_web_profile(config.extra.get("config_path"))
+
+    def sse_url_pattern(self) -> str:
+        return str(self.profile.get("sse", {}).get("url_pattern") or "/api/chat")
+
+    def login(self, page: Any, config: AdapterConfig) -> bool:
+        login_cfg = self.profile["login"]
+        page.goto(config.base_url, wait_until="domcontentloaded", timeout=min(config.timeout_ms, 30_000))
+        ready_sel = login_cfg.get("ready_selector", "")
+        if ready_sel and page.locator(ready_sel).count() > 0 and page.locator(ready_sel).first.is_visible():
+            return True
+
+        if config.login_user and login_cfg.get("username_selector"):
+            page.locator(login_cfg["username_selector"]).first.fill(config.login_user)
+        if config.login_pass and login_cfg.get("password_selector"):
+            page.locator(login_cfg["password_selector"]).first.fill(config.login_pass)
+        if login_cfg.get("submit_selector") and (config.login_user or config.login_pass):
+            page.locator(login_cfg["submit_selector"]).first.click()
+        if ready_sel:
+            page.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
+        return True
+
+    def select_model_and_effort(
+        self,
+        page: Any,
+        model_key: str,
+        reasoning_effort: str,
+    ) -> dict[str, str]:
+        controls = self.profile["controls"]
+        applied_model = model_key
+        applied_effort = reasoning_effort
+
+        model_sel = controls.get("model_selector")
+        if model_key and model_sel and page.locator(model_sel).count() > 0:
+            page.locator(model_sel).first.select_option(model_key)
+            applied_model = str(page.locator(model_sel).first.input_value() or model_key)
+
+        effort_sel = controls.get("effort_selector")
+        if reasoning_effort and effort_sel and page.locator(effort_sel).count() > 0:
+            page.locator(effort_sel).first.select_option(reasoning_effort)
+            applied_effort = str(page.locator(effort_sel).first.input_value() or reasoning_effort)
+
+        return {"modelId": applied_model, "reasoningEffort": applied_effort}
+
+    def send_prompt(self, page: Any, prompt: str) -> None:
+        controls = self.profile["controls"]
+        chat = self.profile["chat"]
+        new_chat = controls.get("new_chat_selector")
+        if new_chat and page.locator(new_chat).count() > 0:
+            page.locator(new_chat).first.click()
+
+        page.locator(chat["input_selector"]).first.fill(prompt)
+        send_sel = chat.get("send_selector")
+        if send_sel and page.locator(send_sel).count() > 0:
+            page.locator(send_sel).first.click()
+        else:
+            page.locator(chat["input_selector"]).first.press("Enter")
+
+    def wait_for_response(self, page: Any, timeout_ms: int) -> None:
+        chat = self.profile["chat"]
+        done_sel = chat.get("done_selector")
+        if done_sel:
+            page.locator(done_sel).first.wait_for(state="attached", timeout=timeout_ms)
+            return
+        idle_ms = int(chat.get("idle_wait_ms") or 1500)
+        page.wait_for_timeout(min(idle_ms, timeout_ms))
+
+    def extract_answer(self, page: Any) -> str:
+        msg_sel = self.profile["chat"]["assistant_message_selector"]
+        loc = page.locator(msg_sel)
+        count = loc.count()
+        if count == 0:
+            return ""
+        return str(loc.nth(count - 1).inner_text() or "").strip()
+
+    def parse_sse_event(self, raw_event: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(raw_event, dict):
+            return None
+        sse_cfg = self.profile.get("sse", {})
+        type_field = str(sse_cfg.get("event_type_field") or "type")
+        delta_field = str(sse_cfg.get("delta_field") or "delta")
+        data = raw_event.get("data")
+        if not isinstance(data, dict):
+            return None
+        normalized = dict(data)
+        if type_field in data and "type" not in normalized:
+            normalized["type"] = data[type_field]
+        if delta_field in data and "delta" not in normalized:
+            normalized["delta"] = data[delta_field]
+        return {
+            "event": str(raw_event.get("event") or normalized.get("type") or "message"),
+            "data": normalized,
+        }

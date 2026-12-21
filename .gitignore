@@ -1,0 +1,44 @@
+# Dependencies & builds
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Environment & local secrets
+.env
+.env.local
+.env.*.local
+.hygiene-blocklist.local.json
+
+# Runtime storage & logs
+storage/uploads/
+storage/reports/
+logs/
+*.log
+tmp/
+shots/
+screenshots/
+exports/
+reports/
+
+# Python virtualenvs & caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local SQLite & certs
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

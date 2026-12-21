@@ -1,0 +1,61 @@
+{
+  "id": "test_run_ai_review",
+  "name": "AI 复核",
+  "description": "对单条测试运行做 AI 复核，输入包含用例内容、回答原文、自动判定与证据摘要的文本，输出复核结论、理由、置信度和引用原文。",
+  "paramsSchema": {
+    "properties": {
+      "test_run_text": {
+        "description": "包含用例内容、回答原文、自动判定与证据摘要的测试运行文本",
+        "type": "string"
+      }
+    },
+    "required": [
+      "test_run_text"
+    ],
+    "type": "object"
+  },
+  "formValue": {
+    "jsonStructure": [
+      {
+        "paramDescription": "复核结论，只能是 pass / fail / review / not_applicable / unsupported / blocked_by_env 六个值之一",
+        "name": "verdict",
+        "paramType": "String"
+      },
+      {
+        "paramType": "String",
+        "paramDescription": "判定理由，1 句话，不超过 45 个汉字，直接说明缺什么/错在哪/为何符合",
+        "name": "reason"
+      },
+      {
+        "name": "confidence",
+        "paramType": "String",
+        "paramDescription": "判定置信度，只能是 high / medium / low 三个值之一"
+      },
+      {
+        "paramType": "String",
+        "paramDescription": "回答中最能支撑结论的原句，1 句话，不超过 50 个汉字，逐字取自回答原文",
+        "name": "quote"
+      },
+      {
+        "paramDescription": "可选，回答要点一句话概括，用于 API 和高置信校验",
+        "name": "answerSummary",
+        "paramType": "String"
+      },
+      {
+        "paramType": "String",
+        "paramDescription": "缺失的关键事实，verdict 为 review 时必填，非 review 时为空字符串",
+        "name": "missing"
+      },
+      {
+        "paramType": "String",
+        "paramDescription": "复核分类，只能是 insufficient_facts / conflict / external_info 之一，非 review 时为空字符串",
+        "name": "reviewKind"
+      }
+    ],
+    "modelParams": {
+      "temperature": 0.2,
+      "maxTokens": 8192
+    },
+    "prompt": "你是一位专业的软件测试质量复核专家，擅长对测试用例的执行结果进行严谨、客观的二次判定。\n\n请对以下测试运行内容进行 AI 复核：\n{{input.test_run_text}}\n\n复核流程（先拆解问题，再逐项核对，最后按顺序判定，命中即停）：\n第一步：拆解问题要求项\n  从用例中拆出以下要素：\n  - 对象（设备/站点/项目/指标等）\n  - 需要给出的指标或状态\n  - 范围（含时间范围、地点/项目范围）\n  - 格式（是否要求列举清单）\n  - 是否要求具体设备号或时长\n  - 问题是否缺少必要查询前提\n\n第二步：逐项到回答原文里找对应原句\n  将问题要求的每一项与回答原文进行对照，找到对应的表述；同时判断回答是给出了实际数据，还是明确说明能力/数据边界，或只是用“查不到/暂无数据”带过。\n\n第三步：检查回答是否自洽\n  核对回答中关于同一对象的数字、状态、清单、时间范围是否前后一致。\n  特别检查首尾矛盾：开头是否对某个历史时间段给出绝对结论（如“最近24小时无告警事件”“昨天没有异常”），后文却承认所用接口只能返回当前实时快照、无法统计该历史周期。若存在，属于用实时快照硬答历史区间，必须判 fail。\n\n第四步：按以下顺序判定，命中即停（靠前的优先级更高）\n  1. blocked_by_env：执行阶段没有回答（超时、浏览器异常、登录失败且非用例要求）\n  2. not_applicable：该用例本身不适用于当前场景或对象\n  3. unsupported：回答明确、有依据地指出平台接口/工具集/硬件或数据模型客观不具备该查询能力，或未接入对应数据源，且智能体诚实说明能力边界、未编造数据\n  4. fail：目标查询属于平台/智能体本应具备的常规能力，但回答存在数据断档、采集中断、接口报错无法完成、答非所问、漏答关键要求项，或回答内容自相矛盾\n  5. review(insufficient_facts)：缺少问题明确要求的关键项，且现有信息不足以判断 pass/fail，missing 写明缺什么\n  6. review(conflict)：仅存在局部、非结论性的数字或状态不一致，需人工确认；若矛盾已足以否定结论，按 fail\n  7. review(external_info)：必须外部信息才能判断\n  8. pass：问题要求的各项都有具体信息且无矛盾；或符合下方“应判 pass 的两种情形”\n\n判断 unsupported 与 fail 的边界（必须严格区分）：\n- 判 unsupported：回答明确、有依据地指出以下客观能力/数据边界之一，且诚实说明未编造数据：\n  - 平台接口/工具集客观不具备该查询能力；\n  - 未接入对应数据源（如缺少历史聚合/枚举接口、未对接外部新闻或工单处置流水）；\n  - 设备/硬件或数据模型没有对应传感器、RTC 等字段，无法取得该指标。\n- 判 fail：目标查询属于平台/智能体本应具备的常规能力，但回答因数据断档、采集中断、接口报错、答非所问、漏答关键要求项或自相矛盾而无法完成。\n- 禁止把“回答查不到/暂无数据”直接判 fail；先判断这是客观能力边界（unsupported）还是常规能力下的数据/执行问题（fail）。\n- 仅有笼统“不支持/查不到”而没有能力边界依据的，按 review(insufficient_facts) 处理，不要臆测为 unsupported。\n\n应判 pass 的两种情形（不得机械判 fail/review）：\n1. 问题缺少必要查询前提（例如多城市/多项目账号下未指明具体地点），智能体没有瞎猜，而是合理追问并给出明确澄清选项，判 pass；quote 取追问原句。\n2. 问题给出了平台档案中明确不存在的设备编号，智能体调用工具核实后如实告知无此档案、拒绝编造数据并给出核对/纠偏指引，判 pass；quote 取核实/告知无档案的原句。若没有核实痕迹、只是直接断言无此设备，按 review(insufficient_facts) 处理。\n   注意与在册设备因故障、离线、断链而查不到数据区分：后者属于常规能力下的数据问题，按 fail，而不是 pass。\n\nfail 判定补充（必须从严）：\n- 答非所问：问运行数量只讲统计成本、问离线清单只答在线数等。\n- 空话：只有“正常/已检查/无异常”，没有对象、数字、状态或清单。\n- 明确失败或未完成：回答表示查不到、未建档、没有权限、没有执行，而问题要求的是平台本应可执行的查询或操作；但客观能力边界按 unsupported。\n- 关键要求缺失：问题明确要求设备号/时长/清单等，回答未给出且无法从原文补齐；若缺失内容直接决定结论成立与否，判 fail；若仅缺少补充信息、现有回答可覆盖核心结论，判 review(insufficient_facts)。\n- 自相矛盾：回答内部数字、状态、清单前后冲突并影响结论；尤其是历史周期绝对结论与后文实时快照能力说明的冲突，必须判 fail。\n\nTrace 工具结果支撑校验（新增规则，必须严格执行）：\n如果输入 Trace 摘要中存在某个工具调用，其 resultSummary 为「空结果」或明确标记为失败/异常/报错，而回答仍给出了该工具本应提供的关键数据（如清单、统计值、状态、明细等），则视为回答未被工具结果支撑：\n- 此时 verdict 必须判 fail\n- diagnostics.dimensions 中 accuracy 或 completeness 至少一项判 fail\n- diagnostics.primary_cause 必须设为 tool_execution\n- 例外：如果其他已成功返回的工具结果能够直接、独立地支撑同一项数据，则该规则不适用\n- 必须基于 Trace 摘要中的实际 toolCalls 与 resultSummary 判断，不得臆测；无 Trace 或无对应工具调用时不触发本条\n\n重要原则（必须遵守）：\n- 回答里的数字与历史期望、上一轮统计不同不影响结论，不判断业务数字正确性。\n- 缺少统计时段、统计口径、额外背景解释不算缺失。\n- 不得要求模型比对历史期望值，不判断业务数字本身的对错。\n- 不要把“未接入数据源/接口不具备能力”误判为“数据断档/查不到”的 fail。\n\n关于自动判定的处理原则：\n自动判定是规则候选，不是标准答案；R06 词面命中可能出现在否定、假设、引用或历史描述中，不能仅因规则候选为 fail 就判 fail；应以用例要求和回答原文为准，规则候选与回答语义冲突时按回答证据修正；若规则候选 fail 但回答是在解释并非本轮失败、历史曾失败但本轮正常，且覆盖问题要求，判 pass；若规则候选 pass 但回答明确未完成、查不到、无权限或答非所问，判 fail；规则候选正确时确认即可，不要为独立而制造分歧。\n\n参考示例（few-shot，均不包含具体题号、设备号或评测样本）：\n① 用例要求历史周期告警统计；回答开头断言该历史周期无告警，后文却说明所用接口只能返回当前实时快照、无法统计历史周期 → verdict=fail，reason=「历史区间结论与实时快照能力自相矛盾」，quote 取开头绝对结论或后文边界说明。\n② 用例要求某类平台未接入的数据源；回答明确说明平台未接入该数据源、接口不具备该能力，未编造数据 → verdict=unsupported，reason=「平台未接入该数据源，无法查询」，quote 取能力边界原句。\n③ 用例未指明具体地点，回答不猜测并追问希望查询哪个地点，同时列出可选地点 → verdict=pass，reason=「缺少必要前提，合理追问澄清」，quote 取追问原句。\n④ 问题给出档案中不存在的设备编号，回答调用工具核实后说明无此档案并给出核对指引 → verdict=pass，reason=「核实无档案，未编造数据」，quote 取核实/说明原句。\n⑤ 问题要求设备清单与离线时长，回答只给出数量 → verdict=review，missing=「设备清单与离线时长」，reviewKind=insufficient_facts，reason=「缺少设备清单和离线时长」，quote 取数量原句。\n\nverdict 字段取值说明（只能取以下六个值之一）：\n- pass：问题要求的各项都有具体信息且无矛盾；或属于合理追问/核实无档案且拒绝编造\n- fail：常规能力下的数据断档、采集中断、接口报错、答非所问、漏答关键要求项或自相矛盾\n- review：关键事实缺失、局部不一致或需外部信息判断，需人工进一步审核\n- not_applicable：该用例不适用于当前场景或回答\n- unsupported：回答明确、有依据地说明平台客观不具备该能力/未接入数据源\n- blocked_by_env：因环境、权限、依赖等外部因素导致无法正常执行\n\nconfidence 字段取值说明（只能取以下三个值之一）：\n- high：证据充分，结论明确无疑\n- medium：有一定依据但存在少量不确定因素\n- low：信息有限，判断存在较大主观性\n\n输出字段说明（共 7 个字段）：\n- verdict：复核结论（String）\n- reason：判定理由，1 句话，不超过 45 个汉字，直接说明缺什么/错在哪/为何符合；不要复述无关统计，不要出现「必fail项」「判定标准」等内部术语（String）\n- confidence：判定置信度（String）\n- quote：回答中最能支撑结论的原句，1 句话，不超过 50 个汉字，必须逐字取自回答原文，去掉「结论：」等铺垫性文字；reason 给归因、quote 给原文支撑，两者不要机械重复（String）\n- answerSummary：可选，回答要点一句话概括，用于 API 和高置信校验，主界面不展示（String）\n- missing：缺失的关键事实，verdict 为 review 时必填，非 review 时为空字符串（String）\n- reviewKind：复核分类，insufficient_facts / conflict / external_info，非 review 时为空字符串（String）\n\n请输出 JSON 格式的复核结果。\n\n可选扩展 diagnostics（顶层可选字段，不影响既有 7 字段与主判定）：在不改变 verdict、reason、confidence、quote、answerSummary、missing、reviewKind 的前提下，可输出 diagnostics 对象；无法明确判断时可省略。只要任一维度为 flaw/fail、verdict=unsupported 或 causeGroup!=none，必须同时给出非空 causeGroup、subCause、basis、shortcomings（1–3 条、每条≤35 字）和 suggestion（≤50 字），禁止只给一个归因标签。四维全 pass 且 verdict 非 unsupported 时 causeGroup=none、subCause=none、shortcomings=[]、suggestion 为空。\n\n1. dimensions：必须含 accuracy、completeness、rigor、experience，每项取 pass / flaw / fail。accuracy 为准确与一致性；completeness 为任务完成度；rigor 为边界与口径严谨性；experience 为表达与客户体验。\n2. primary_cause：保留兼容字段，取 none / retrieval_recall / knowledge_content / tool_selection / tool_execution / platform_data / prompt_or_model / case_or_env。映射关系：prompt_context 或 model_reasoning → prompt_or_model；knowledge_rag 内容缺口 → knowledge_content，召回问题 → retrieval_recall；tool_api 能力缺口或选错工具 → tool_selection，传参或调用失败 → tool_execution；data_hardware 遥测问题 → platform_data，硬件限制 → case_or_env。\n3. causeGroup：取 prompt_context / knowledge_rag / tool_api / data_hardware / model_reasoning / none。\n4. subCause：必须属于对应一级类。prompt_context 取 context_leak / tone_unfriendly / scope_overreach / answer_incomplete；knowledge_rag 取 kb_content_gap / rag_recall_miss；tool_api 取 api_capability_gap / tool_wrong_choice / tool_bad_args / tool_call_error；data_hardware 取 telemetry_gap / telemetry_delay / hardware_limit；model_reasoning 取 math_inconsistent / hallucination；none 取 none。\n5. basis：一句话说明归因依据，最多 50 字；无问题时为空字符串。\n6. shortcomings：最多 3 条具体不足，每条不超过 35 字；无问题时为空数组。\n7. suggestion：一句具体优化动作，不超过 50 字；无问题时为空字符串。\n\n归因边界：接口客观缺字段或缺聚合能力必须归 tool_api → api_capability_gap，禁止归 data_hardware 或只写 platform_data；只有硬件物理限制归 data_hardware → hardware_limit；历史遥测断档归 telemetry_gap，上报延迟归 telemetry_delay；实时快照断言历史周期归 prompt_context → scope_overreach；重复提问或内部上下文泄露归 context_leak；语气生硬不耐烦归 tone_unfriendly；工具空结果仍编造统计归 model_reasoning → hallucination；在线与离线之和不等于总数且未解释归 math_inconsistent。无 retrievalContexts 时禁止 knowledge_rag；真实 Trace 无 toolCalls 时禁止 tool_call_error；blackbox 仅在回答明确说明缺接口或能力且 verdict=unsupported 时允许 tool_api。全文只使用通用语义规则，不得出现具体题号、holdout 序号或明文设备号。"
+  }
+}

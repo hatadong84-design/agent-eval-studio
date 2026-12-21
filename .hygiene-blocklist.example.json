@@ -1,0 +1,18 @@
+{
+  "description": "Example custom hygiene blocklist template. Copy to .hygiene-blocklist.local.json (gitignored) and replace with your organization's internal terms.",
+  "categories": {
+    "company_and_domains": [
+      "AcmeCorp",
+      "internal.example.invalid",
+      "portal.acme-internal.invalid"
+    ],
+    "devices_and_nodes": [
+      "DEMO-DEVICE-001",
+      "STAGING-NODE-99"
+    ],
+    "internal_brands_and_sites": [
+      "SampleShowroom",
+      "InternalBot"
+    ]
+  }
+}

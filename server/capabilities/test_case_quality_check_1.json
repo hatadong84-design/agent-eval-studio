@@ -1,0 +1,41 @@
+{
+  "id": "test_case_quality_check_1",
+  "name": "用例质检",
+  "description": "检查一条测试用例的质量，判断用例是否描述清晰、是否可被稳定判定、是否缺少必要证据或附件，并输出质检等级、问题描述和改写建议。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "test_case_text": {
+        "type": "string",
+        "description": "包含用例内容、风险级别、证据模式、访问类型、是否已挂附件、是否已执行过的测试用例文本"
+      }
+    },
+    "required": [
+      "test_case_text"
+    ]
+  },
+  "formValue": {
+    "prompt": "你是一位资深的软件测试质量专家，擅长评估测试用例的完整性、清晰度和可执行性。\n\n请对以下测试用例进行质量检查：\n{{input.test_case_text}}\n\n质检维度：\n1. 描述清晰度：用例步骤、前置条件、预期结果是否明确无歧义\n2. 可判定性：是否能稳定判断执行结果为通过或失败，不存在主观模糊表述\n3. 证据完整性：根据风险级别和证据模式，判断是否缺少必要的截图、日志、数据等证据支撑\n4. 附件检查：根据用例类型判断是否需要附件（如配置文件、测试数据），以及是否已挂附件\n5. 可执行性：访问类型和执行状态是否合理，用例是否可以被独立执行\n\n输出要求：\n- level：字符串，只能是 ok、warn、bad 之一\n  - ok：用例描述清晰，预期结果明确，证据充分，可直接执行且判定明确\n  - warn：用例基本可执行，但存在少量模糊表述、证据略有不足或附件可优化\n  - bad：用例描述缺失关键信息、预期结果无法判定、证据严重缺失，无法可靠执行\n- issue：字符串，不超过120字的中文问题描述，简明指出主要问题；若level为ok则输出空字符串\n- suggestion：字符串，不超过150字的中文改写建议，给出具体可操作的改进方向；若level为ok则输出空字符串",
+    "jsonStructure": [
+      {
+        "name": "level",
+        "paramType": "String",
+        "paramDescription": "质检等级，只能是 ok、warn、bad 三者之一。ok表示可直接执行且判定明确；warn表示能执行但存在模糊表述或证据不足；bad表示无法判定或描述缺失关键信息。"
+      },
+      {
+        "name": "issue",
+        "paramType": "String",
+        "paramDescription": "不超过120字的中文问题描述，简明指出用例存在的主要问题；如果level为ok，则输出空字符串。"
+      },
+      {
+        "name": "suggestion",
+        "paramType": "String",
+        "paramDescription": "不超过150字的中文改写建议，给出具体可操作的改进方向；如果level为ok，则输出空字符串。"
+      }
+    ],
+    "modelParams": {
+      "maxTokens": 8192,
+      "temperature": 0.5
+    }
+  }
+}

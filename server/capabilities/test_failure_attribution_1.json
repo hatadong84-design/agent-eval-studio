@@ -1,0 +1,46 @@
+{
+  "id": "test_failure_attribution_1",
+  "name": "失败归因",
+  "description": "对单条失败的测试运行做归因分析，输入包含用例内容、回答原文、自动判定结论与理由、执行状态、执行错误、证据情况的文本，输出失败类别、结论、建议与置信度。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "failure_text": {
+        "type": "string",
+        "description": "失败测试运行的完整文本，包含用例内容、回答原文、自动判定结论与理由、执行状态、执行错误、证据情况等信息"
+      }
+    },
+    "required": [
+      "failure_text"
+    ]
+  },
+  "formValue": {
+    "prompt": "你是一位资深的测试质量分析专家，擅长对测试失败进行精准归因。\n\n请对以下失败的测试运行进行归因分析：\n{{input.failure_text}}\n\n分析要求：\n1. 仔细阅读全部内容，包括用例描述、站点回答、判定理由、执行错误及证据\n2. 判断失败的根本原因属于哪一类别\n3. 给出简洁明确的结论和下一步行动建议\n4. 评估判断的置信程度\n\n类别定义：\n- site_defect：站点功能异常或回答错误（如返回结果不正确、功能未按预期工作）\n- case_problem：用例描述模糊、缺少判定依据或期望不合理（如用例本身有歧义、期望设置不当）\n- env_problem：登录失败、页面打不开、超时等环境问题（如网络异常、服务不可用、权限问题）\n- answer_missing：站点没有给出有效回答或回答为空（如返回空白、无实质内容）\n- unknown：信息不足，无法明确判断原因\n\n输出要求：\n- category 必须严格为 site_defect、case_problem、env_problem、answer_missing、unknown 之一\n- summary 为一句不超过 120 字的中文结论，说明失败最可能的原因\n- suggestion 为不超过 150 字的中文下一步建议，明确指出是修复站点、改写用例还是重跑\n- confidence 必须严格为 high、medium、low 之一，high 表示证据充分、medium 表示有一定依据但存疑、low 表示信息不足只能推测",
+    "jsonStructure": [
+      {
+        "name": "category",
+        "paramType": "String",
+        "paramDescription": "失败归因类别，只能是 site_defect、case_problem、env_problem、answer_missing、unknown 之一"
+      },
+      {
+        "name": "summary",
+        "paramType": "String",
+        "paramDescription": "一句不超过120字的中文结论，说明失败最可能的原因"
+      },
+      {
+        "name": "suggestion",
+        "paramType": "String",
+        "paramDescription": "不超过150字的中文下一步建议，明确指出是修复站点、改写用例还是重跑"
+      },
+      {
+        "name": "confidence",
+        "paramType": "String",
+        "paramDescription": "置信度，只能是 high、medium、low 之一"
+      }
+    ],
+    "modelParams": {
+      "maxTokens": 8192,
+      "temperature": 0.5
+    }
+  }
+}

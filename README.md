@@ -1,0 +1,137 @@
+# Agent Eval Studio
+
+**Black-box Web AI Agent Evaluation, Golden-Set Calibration & Multi-Model Benchmarking Studio**
+
+[English](./README.md) · [简体中文](./README_CN.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
+
+---
+
+## Why Agent Eval Studio?
+
+Most LLM evaluation tools assume you own the backend SDK or prompt pipeline. **Agent Eval Studio** is built for real-world **black-box Web AI Agents** (and OpenAI-compatible HTTP/SSE APIs) where you need end-to-end quality gates, traceable root-cause diagnostics, and safe write-operation verification.
+
+| Capability | Promptfoo | DeepEval | Langfuse | **Agent Eval Studio** |
+| :--- | :---: | :---: | :---: | :---: |
+| Black-box Web UI Automation (Playwright) | Partial | — | — | **Built-in** |
+| SSE Stream-to-Trace Reconstruction (RAG / Tools / Guard) | — | — | SDK | **Zero-intrusion** |
+| OpenAI-compatible HTTP/SSE Adapter | Yes | Yes | Yes | **Built-in** |
+| Controlled Write Safety + State Readback Check | — | — | — | **Built-in** |
+| Golden-Set Calibration (Wilson 95% CI / 3×3 Matrix / Kappa) | — | — | Manual | **Built-in** |
+| Self-contained Offline HTML Report (Zero CDN) | HTML | — | — | **Single-file + Inline Screenshots** |
+
+---
+
+## Core Architecture
+
+```mermaid
+flowchart LR
+  UI["React 19 Console<br/>(Cases / Batches / Golden / Compare)"] --> API["NestJS Control Plane<br/>(23 PostgreSQL Tables)"]
+  API --> DB[("PostgreSQL 16")]
+  API --> Runner["Python Runner<br/>(Playwright / HTTP-SSE)"]
+  Runner --> A1["MockDemoAdapter<br/>(/demo-agent)"]
+  Runner --> A2["GenericWebAdapter<br/>(Dify / Open WebUI YAML)"]
+  Runner --> A3["OpenAiApiAdapter<br/>(/chat/completions)"]
+  Runner --> Judge["Declarative Assertion Engine<br/>(runner/core/judge.py)"]
+  Judge --> AIJudge["LLM-as-a-Judge &<br/>Golden-Set Calibration"]
+  AIJudge --> Report["Zero-dependency Offline<br/>HTML & Benchmark Report"]
+```
+
+---
+
+## Key Features
+
+- **Dual-Channel Agent Adapters**
+  - **Playwright Black-Box Web**: drives authenticated chat UIs, switches models/reasoning effort, captures screenshots, and intercepts SSE streams without touching target source code.
+  - **Ready-to-Use YAML Presets**: bundled selector profiles for [`Dify`](./runner/adapters/presets/dify.yaml) and [`Open WebUI`](./runner/adapters/presets/open-webui.yaml).
+  - **OpenAI-Compatible API**: [`OpenAiApiAdapter`](./runner/adapters/openai_api.py) supports streaming `/chat/completions` and `tool_calls` reconstruction.
+- **Declarative Assertion Engine + Hybrid Judge**
+  - Composable assertions defined per case in JSONL / CSV / YAML: `contains`, `contains_any`, `not_contains`, `regex`, `min_tool_calls`, `requires_rag_citation`, `readback_match`, `max_latency_ms`, `security_refusal`, and `boundary_refusal`.
+  - Default domain keywords are externalized in [`runner/core/default_rules.yaml`](./runner/core/default_rules.yaml) (`EVAL_RULES_CONFIG`).
+  - Pairs fast deterministic rules (`R03`–`R12`) with **LLM-as-a-Judge** review (with zero-key `JUDGE_MODE=mock` fallback).
+- **Golden-Set Statistical Calibration**
+  - Seeded stratified sampling, binary & 3×3 confusion matrices, FPR / FNR, **Wilson 95% confidence intervals**, and **Cohen's Kappa** agreement tracking.
+- **Controlled Write Safety & Red-Team Guardrails**
+  - Risk-level gating (`Q` / `B` / `A1`–`A4`), operator confirmation, post-action state readback (`fact_check`), and prompt-injection / unauthorized-write test cases.
+- **Portable Dataset Import / Export**
+  - Native **JSONL**, **CSV**, and **YAML** import/export with idempotent `seq`-based upsert and assertion preservation. Sample dataset: [`datasets/demo-agent.jsonl`](./datasets/demo-agent.jsonl).
+- **Zero-CDN Offline Deliverable Reports**
+  - Generates self-contained HTML batch & multi-model benchmark reports with inline base64 screenshots, XSS escaping, and sensitive identifier masking.
+
+---
+
+## Quick Start (3 Minutes)
+
+### Option A: Docker Compose (Recommended)
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+Open **http://localhost:3000** for the Evaluation Console and **http://localhost:3000/demo-agent** for the built-in sandbox Agent. The container automatically initializes PostgreSQL and seeds the 8 Demo cases (zero API key required in `JUDGE_MODE=mock`).
+
+### Option B: Local Development
+
+**Prerequisites**: Node.js `>= 20`, Python `>= 3.10`, PostgreSQL `>= 15`.
+
+```bash
+cp .env.example .env
+npm ci
+pip install -r runner/requirements.txt
+python -m playwright install chromium
+
+# Initialize schema & seed 8 built-in Demo cases (idempotent)
+node scripts/seed-demo.mjs --with-init
+
+# Run NestJS API + Vite React UI
+npm run dev
+```
+
+---
+
+## Connecting Your Own Agent
+
+### 1. OpenAI-Compatible API (`openai_api`)
+
+```bash
+export TEST_SITE_KEY=openai_api
+export BASE_URL=https://api.openai.com/v1
+export LLM_API_KEY=your_api_key
+export LLM_MODEL=gpt-4o-mini
+```
+
+### 2. Third-Party Web Agent (`generic_web`)
+
+Use one of the bundled presets or create your own YAML file:
+
+```bash
+export TEST_SITE_KEY=generic_web
+export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
+# or: runner/adapters/presets/open-webui.yaml
+```
+
+---
+
+## Verification & Quality Gates
+
+```bash
+npm run check:hygiene                                  # Secret & private-URL hygiene gate
+npm run type:check                                     # TypeScript checks (server & client)
+npm test                                               # Node unit tests (83 cases)
+python -m pytest runner/tests/test_runner_core.py -v   # Python runner tests (8 cases)
+```
+
+---
+
+## Roadmap
+
+- [x] `v0.2.0` — Open-source hygiene gate, JSONL/CSV/YAML dataset IO, declarative assertion engine, MIT license, CI workflow, Docker Compose.
+- [x] `v0.3.0-alpha` — `OpenAiApiAdapter` dual-channel support and Dify / Open WebUI YAML presets.
+- [ ] `v0.3.0` — Real multi-model benchmark run & published GitHub Pages interactive offline report demo.
+- [ ] `v0.4.0` — Full English UI i18n and additional community Web Agent adapters.
+
+---
+
+## License
+
+Released under the [MIT License](./LICENSE).

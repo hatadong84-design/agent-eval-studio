@@ -1,0 +1,49 @@
+{
+  "id": "test_case_module_classification_1",
+  "name": "用例模块判定",
+  "description": "测试用例库按功能模块自动归类，根据用例指令原文、业务能力标签和原分类，智能判定所属功能模块并输出置信度与判定依据。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "case_text": {
+        "type": "string",
+        "description": "用例指令原文"
+      },
+      "capability": {
+        "type": "string",
+        "description": "该用例已有的业务能力标签（可空字符串）"
+      },
+      "category": {
+        "type": "string",
+        "description": "原分类，如信息查询/操作控制（可空字符串）"
+      }
+    },
+    "required": [
+      "case_text"
+    ]
+  },
+  "formValue": {
+    "jsonStructure": [
+      {
+        "name": "module",
+        "paramDescription": "功能模块，必须是以下枚举之一：device / lighting / energy / environment / knowledge / multimodal / overview / unclassified",
+        "paramType": "String"
+      },
+      {
+        "name": "confidence",
+        "paramDescription": "置信度，0到1之间的数值",
+        "paramType": "Number"
+      },
+      {
+        "name": "reason",
+        "paramDescription": "判定依据，不超过50字",
+        "paramType": "String"
+      }
+    ],
+    "modelParams": {
+      "maxTokens": 8192,
+      "temperature": 0.1
+    },
+    "prompt": "你是一位测试用例分类专家，负责将测试用例按功能模块进行自动归类。\n\n请根据以下输入信息，判定该测试用例所属的功能模块：\n\n用例指令原文：{{input.case_text}}\n业务能力标签：{{input.capability}}\n原分类：{{input.category}}\n\n【模块枚举（严格只能从以下8个中选择，禁止自造模块名）】\n- device：设备与资源状态/定位/参数配置/巡检/基础信息/故障排查\n- lighting：开关控制/参数调节/状态切换/校时/刷新/采集/外设操作/批量执行\n- energy：能耗/用电量/电量/电费/节能/占比\n- environment：天气/气温/下雨/日出日落\n- knowledge：新闻/行业标准/规范/方案对比/业务指标要求\n- multimodal：图片/照片/文件识别或总结\n- overview：在线率/总数/在线数/运行中数量/账号与权限范围\n- unclassified：无法判断时使用\n\n【判定边界规则】\n1. 图片/照片/文件识别或总结 → multimodal\n2. 新闻/行业标准/规范/方案对比/业务指标要求 → knowledge\n3. 天气/气温/下雨/日出日落 → environment\n4. 设备与资源状态/定位/参数配置/巡检/基础信息/故障排查 → device\n5. 开关控制/参数调节/状态切换/校时/刷新/采集/外设操作/批量执行 → lighting\n6. 能耗/用电量/电量/电费/节能/占比 → energy\n7. 在线率/总数/在线数/运行中数量/账号与权限范围 → overview\n8. 多意图按主要目的归类\n9. 模糊短句结合 capability 与原分类推断\n10. 无法判断时 module 返回 unclassified 且 confidence 低于 0.6\n\n【输出要求】\n- module：必须从上述8个枚举中选择，禁止自造模块名\n- confidence：0到1之间的数值，表示判定置信度\n- reason：不超过50字，简要说明判定依据\n\n请严格按照上述规则输出JSON，不要输出解释性正文。"
+  }
+}

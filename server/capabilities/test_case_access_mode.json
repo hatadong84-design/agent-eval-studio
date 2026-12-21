@@ -1,0 +1,36 @@
+{
+  "id": "test_case_access_mode",
+  "name": "用例类型判定",
+  "description": "根据测试用例内容判断其属于只读（readonly）还是写入（write）类型，用于测试用例的访问模式分类。",
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "case_text": {
+        "type": "string",
+        "description": "待判定的测试用例内容，包含判断口径说明"
+      }
+    },
+    "required": [
+      "case_text"
+    ]
+  },
+  "formValue": {
+    "prompt": "你是一位专业的测试用例分析专家，擅长根据用例描述准确判断其访问模式。\n\n请根据以下测试用例内容，判断该用例属于只读（readonly）还是写入（write）类型。\n\n测试用例内容：\n{{input.case_text}}\n\n判断规则：\n1. 以下情况判定为 write（写入型）：\n   - 会产生数据变更的操作（新增、删除、修改、提交、下发、配置、审批等）\n   - 会产生设备动作的操作（创建、修改、开关、参数调节、执行控制等）\n   - 口语化短句按真实意图判断，如「帮我把运行档位调高一点」属于参数修改操作，判 write\n   - 无法确定时，按 write 处理（保守原则）\n\n2. 以下情况判定为 readonly（只读型）：\n   - 仅查询、查看、统计、识别、分析、总结等不改变数据或设备状态的操作\n   - 口语化短句按真实意图判断，如「电量」属于查询操作，判 readonly\n\n输出要求：\n- accessMode：只能是 \"readonly\" 或 \"write\" 两个值之一\n- reason：用一句中文简洁说明判断依据（不超过50字）",
+    "jsonStructure": [
+      {
+        "name": "accessMode",
+        "paramType": "String",
+        "paramDescription": "访问模式，只能是 readonly 或 write"
+      },
+      {
+        "name": "reason",
+        "paramType": "String",
+        "paramDescription": "判断依据，一句中文说明"
+      }
+    ],
+    "modelParams": {
+      "maxTokens": 1024,
+      "temperature": 0.2
+    }
+  }
+}

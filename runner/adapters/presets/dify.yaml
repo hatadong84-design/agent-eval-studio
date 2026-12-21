@@ -1,0 +1,25 @@
+# Reference GenericWebAdapter selector profile for Dify Web App chat UI.
+# Adjust selectors if your self-hosted Dify version uses different DOM attributes.
+
+login:
+  username_selector: 'input[type="email"], input[name="email"]'
+  password_selector: 'input[type="password"]'
+  submit_selector: 'button[type="submit"]'
+  ready_selector: 'textarea[placeholder]'
+
+controls:
+  model_selector: ''
+  effort_selector: ''
+  new_chat_selector: 'button:has-text("New Chat"), button:has-text("新对话")'
+
+chat:
+  input_selector: 'textarea'
+  send_selector: 'button[type="submit"], button[aria-label*="Send"]'
+  assistant_message_selector: '.markdown-body'
+  done_selector: ''
+  idle_wait_ms: 2500
+
+sse:
+  url_pattern: '/api/chat-messages'
+  event_type_field: 'event'
+  delta_field: 'answer'

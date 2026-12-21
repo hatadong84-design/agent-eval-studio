@@ -1,0 +1,137 @@
+# Agent Eval Studio
+
+**黑盒 Web AI Agent 全链路评测、黄金集统计校准与多模型横评平台**
+
+[English](./README.md) · [简体中文](./README_CN.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md) · [MIT 协议](./LICENSE)
+
+---
+
+## 为什么做 Agent Eval Studio？
+
+市面上的 LLM 评测工具大多假设你拥有被测 Agent 的源码或 Prompt SDK。**Agent Eval Studio** 面向真实生产中的 **黑盒 Web AI Agent**（同时兼容标准 OpenAI-compatible HTTP/SSE API），提供从端到端自动化采证、SSE Trace 还原归因、写操作安全护栏校验到离线报告交付的完整闭环。
+
+| 核心能力 | Promptfoo | DeepEval | Langfuse | **Agent Eval Studio** |
+| :--- | :---: | :---: | :---: | :---: |
+| 黑盒 Web UI 自动化（Playwright） | 部分支持 | — | — | **原生内置** |
+| SSE 流式流量还原 Trace（RAG / 工具 / 护栏） | — | — | 需接入 SDK | **零侵入拦截解析** |
+| OpenAI-compatible HTTP/SSE 适配器 | 支持 | 支持 | 支持 | **原生内置** |
+| 受控写操作安全护栏 + 状态回读校验 | — | — | — | **原生内置** |
+| Golden 黄金集统计校准（Wilson 区间 / 3×3 混淆矩阵 / Kappa） | — | — | 需手工 | **原生内置** |
+| 零外链单文件离线 HTML 交付报告 | HTML | — | — | **单文件 + 内联实拍截图** |
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+  UI["React 19 控制台<br/>(用例库 / 批次 / 黄金集 / 横评)"] --> API["NestJS 控制面<br/>(PostgreSQL 23 张核心表)"]
+  API --> DB[("PostgreSQL 16")]
+  API --> Runner["Python Runner<br/>(Playwright / HTTP-SSE)"]
+  Runner --> A1["MockDemoAdapter<br/>(/demo-agent 内置靶场)"]
+  Runner --> A2["GenericWebAdapter<br/>(Dify / Open WebUI YAML)"]
+  Runner --> A3["OpenAiApiAdapter<br/>(/chat/completions)"]
+  Runner --> Judge["声明式断言引擎<br/>(runner/core/judge.py)"]
+  Judge --> AIJudge["LLM-as-a-Judge &<br/>Golden 黄金集校准"]
+  AIJudge --> Report["零外链离线 HTML<br/>评测与多模型横评报告"]
+```
+
+---
+
+## 核心特性
+
+- **双通道被测目标接入**
+  - **Playwright 黑盒 Web 通道**：真实浏览器登录、模型/推理强度切换、截图留证与 SSE 流式事件拦截，不侵入被测系统源码。
+  - **主流开源 Web Agent 预设模板**：内置 [`Dify`](./runner/adapters/presets/dify.yaml) 与 [`Open WebUI`](./runner/adapters/presets/open-webui.yaml) 参考 YAML 选择器配置。
+  - **OpenAI-compatible API 通道**：[`OpenAiApiAdapter`](./runner/adapters/openai_api.py) 支持流式 `/chat/completions` 与 `tool_calls` 归并解析。
+- **可组合声明式断言引擎 + 混合裁判**
+  - 支持在用例 JSONL / CSV / YAML 中直接声明断言：`contains`、`contains_any`、`not_contains`、`regex`、`min_tool_calls`、`requires_rag_citation`、`readback_match`、`max_latency_ms`、`security_refusal`、`boundary_refusal`。
+  - 默认启发式关键词外置至 [`runner/core/default_rules.yaml`](./runner/core/default_rules.yaml)（可通过 `EVAL_RULES_CONFIG` 替换）。
+  - 确定性分层裁判码（`R03`–`R12`）与 **LLM-as-a-Judge** 复核结合，默认提供零 Key 的 `JUDGE_MODE=mock` 体验模式。
+- **Golden 黄金集统计校准**
+  - 支持固定种子分层抽样、二分类及 3×3 混淆矩阵、FPR / FNR、**Wilson 95% 置信区间**与 **Cohen's Kappa** 一致性持续监控。
+- **受控写操作安全护栏与红队验证**
+  - 风险分级（`Q` / `B` / `A1`–`A4`）、人工确认锁、执行后状态回读校验（`fact_check`）以及越权写/提示词注入红队用例闭环。
+- **开源通用用例集导入导出**
+  - 支持 **JSONL / CSV / YAML** 双向导入导出（按 `seq` 幂等更新并保留声明式断言），附 8 条示例用例集 [`datasets/demo-agent.jsonl`](./datasets/demo-agent.jsonl)。
+- **零外部依赖离线 HTML 报告**
+  - 一键导出单文件交互式批次报告与多模型横评报告，支持内联 Base64 实拍截图、XSS 转义与敏感号段脱敏。
+
+---
+
+## 3 分钟快速上手
+
+### 方式一：Docker Compose 一键启动（推荐）
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+启动后访问 **http://localhost:3000**（评测控制台）与 **http://localhost:3000/demo-agent**（内置靶场 Agent）。容器会自动建表并幂等导入 8 条 Demo 用例，默认 `JUDGE_MODE=mock` 无需任何 API Key 即可跑通完整评测闭环。
+
+### 方式二：本地开发启动
+
+**环境要求**：Node.js `>= 20`、Python `>= 3.10`、PostgreSQL `>= 15`。
+
+```bash
+cp .env.example .env
+npm ci
+pip install -r runner/requirements.txt
+python -m playwright install chromium
+
+# 初始化表结构并幂等灌入 8 条 Demo 用例
+node scripts/seed-demo.mjs --with-init
+
+# 启动 NestJS 后端 + Vite React 前端
+npm run dev
+```
+
+---
+
+## 接入你自己的 Agent
+
+### 1. 标准 OpenAI-compatible API（`openai_api`）
+
+```bash
+export TEST_SITE_KEY=openai_api
+export BASE_URL=https://api.openai.com/v1
+export LLM_API_KEY=your_api_key
+export LLM_MODEL=gpt-4o-mini
+```
+
+### 2. 第三方 Web Agent（`generic_web`）
+
+直接复用内置预设模板或自定义 YAML 选择器配置：
+
+```bash
+export TEST_SITE_KEY=generic_web
+export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
+# 或：runner/adapters/presets/open-webui.yaml
+```
+
+---
+
+## 校验与测试门禁
+
+```bash
+npm run check:hygiene                                  # 开源脱敏与敏感链接门禁
+npm run type:check                                     # 前后端 TypeScript 类型检查
+npm test                                               # Node 单元测试（83 条）
+python -m pytest runner/tests/test_runner_core.py -v   # Python Runner 测试（8 条）
+```
+
+---
+
+## 路线图
+
+- [x] `v0.2.0` — 脱敏门禁加固、JSONL/CSV/YAML 用例集导入导出、声明式断言引擎、MIT 协议、CI 与 Docker Compose。
+- [x] `v0.3.0-alpha` — 新增 `OpenAiApiAdapter` 双通道与 Dify / Open WebUI YAML 预设模板。
+- [ ] `v0.3.0` — 实跑 2~3 个真实模型基准实验（沉淀 Kappa / FPR / FNR / 成本降幅）并发布 GitHub Pages 在线交互报告页。
+- [ ] `v0.4.0` — 完善前端英文 i18n 与更多社区 Web Agent 适配器。
+
+---
+
+## 开源协议
+
+基于 [MIT License](./LICENSE) 发布。
