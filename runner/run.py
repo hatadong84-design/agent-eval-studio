@@ -67,6 +67,8 @@ def main() -> int:
     p_eval.add_argument("--title", default="Agent Eval Studio · Offline Evaluation Report")
     p_eval.add_argument("--out-html", default="")
     p_eval.add_argument("--out-json", default="")
+    p_eval.add_argument("--json", action="store_true", help="Print raw JSON summary instead of human-readable output")
+    p_eval.add_argument("--open", dest="open_browser", action="store_true", help="Open generated HTML report in browser")
     p_eval.add_argument("--fail-on-error", action="store_true")
 
     for cmd in ("telemetry", "write-preflight", "write-restore"):
@@ -112,7 +114,30 @@ def main() -> int:
             out_html=args.out_html or None,
             out_json=args.out_json or None,
         )
-        print(json.dumps(summary, ensure_ascii=False))
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False))
+        else:
+            w = summary.get("wilson95") or {}
+            rate = round(float(w.get("rate") or 0.0) * 100, 1)
+            low = round(float(w.get("low") or 0.0) * 100, 1)
+            high = round(float(w.get("high") or 0.0) * 100, 1)
+            print("")
+            print(f"评测完成：{summary.get('model') or summary.get('adapter')}（共 {summary['total']} 题）")
+            print(
+                f"  结果：通过 {summary['passed']} · 失败 {summary['failed']} · 客观拒答 {summary['unsupported']}"
+            )
+            print(f"  有效通过率：{rate}%  (Wilson 95% CI: [{low}%, {high}%])")
+            print(f"  响应耗时：中位 {summary['medianSec']}s / P90 {summary['p90Sec']}s")
+            if args.out_html:
+                print(f"  HTML 报告：{Path(args.out_html).resolve()}")
+            if args.out_json:
+                print(f"  JSON 汇总：{Path(args.out_json).resolve()}")
+            print("  提示：如需在脚本中读取原始 JSON，请追加 --json 参数。")
+            print("")
+        if args.open_browser and args.out_html:
+            import webbrowser
+
+            webbrowser.open(Path(args.out_html).resolve().as_uri())
         if args.fail_on_error and summary["failed"] > 0:
             return 1
         return 0

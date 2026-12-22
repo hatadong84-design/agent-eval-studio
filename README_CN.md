@@ -4,14 +4,27 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.3.1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.4.0-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [三合一体验台 (含真实 API 实测)](https://hatadong84-design.github.io/agent-eval-studio/demo-studio.html) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [在线交互体验台](https://hatadong84-design.github.io/agent-eval-studio/) · [架构与权衡](./ARCHITECTURE.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
 
 ![Agent Eval Studio 离线交互报告预览](./docs/assets/eval-report.png)
 
-> **在线交互体验（`[Demo Sample]`）**：点击打开零外链 [单批离线交互报告](./docs/demo-report.html) 或 [多模型横评样板矩阵](./docs/benchmark-demo.html)（基于可复现 `mock` 演示数据集生成，不虚构真实模型跑分）。
+> **零外链可点击实证报告**：
+> - [Playwright 实机黑盒采证报告（`production-report-demo.html`）](https://hatadong84-design.github.io/agent-eval-studio/production-report-demo.html) — 内嵌 **8 张真 Chromium 截图**、SSE Trace、Q4 写后回读与自动恢复闭环。
+> - [24 题三策略金标校准横评（`benchmark-live.html`）](https://hatadong84-design.github.io/agent-eval-studio/benchmark-live.html) — **Real API 实测**（`rule` vs `llm` vs `hybrid`）。
+> - [差异化交互工作台（`docs/index.html`）](https://hatadong84-design.github.io/agent-eval-studio/) — `vs Promptfoo / Langfuse / DeepEval` 核心对比。
+
+### 实测数据：Hybrid 混合裁判校准（Real API · 24 题分层金标集）
+
+基于 `datasets/agent-eval-benchmark-24.jsonl` 实测（被测模型：`deepseek-ai/DeepSeek-V4.1-Flash`，裁判模型：`deepseek-ai/DeepSeek-V3`，时间：`2026-12-22 05:17 UTC`）。
+
+| 判题策略 | 严格一致率（Wilson 95% CI） | Cohen's κ | 漏判率 FNR | 总 Token | 总耗时 | LLM 调用 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `rule`（YAML 规则快判） | 75.0% `[55.1%, 88.0%]` | `0.52` | 22.2% (4/18) | `0` | `0.02s` | `0 / 24` |
+| `llm`（纯大模型裁判） | 100.0% `[86.2%, 100.0%]` | `1.00` | 0.0% (0/18) | `6,331` | `55.43s` | `24 / 24` |
+| **`hybrid`（规则 → LLM 升级）** | **100.0%** `[86.2%, 100.0%]` | **`1.00`** | **0.0%** (0/18) | **`4,886` (-22.8%)** | **`36.89s` (-33.4%)** | **`16 / 24`** |
 
 ---
 

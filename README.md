@@ -4,14 +4,27 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.3.1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.4.0-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [Demo Studio (Live Run)](https://hatadong84-design.github.io/agent-eval-studio/demo-studio.html) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [Interactive Studio](https://hatadong84-design.github.io/agent-eval-studio/) · [Architecture](./ARCHITECTURE.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
 
 ![Agent Eval Studio Offline Report Preview](./docs/assets/eval-report.png)
 
-> **Interactive Preview (`[Demo Sample]`)**: Click through the [Single-Batch Offline Report](./docs/demo-report.html) or the [Multi-Model Benchmark Matrix](./docs/benchmark-demo.html) generated with zero external CDN dependencies.
+> **Live Zero-CDN Artifacts**:
+> - [Playwright Real Black-Box Report (`docs/production-report-demo.html`)](https://hatadong84-design.github.io/agent-eval-studio/production-report-demo.html) — 8 inline real Chromium screenshots, SSE trace, Q4 write readback/restore.
+> - [3-Strategy Golden Calibration Benchmark (`docs/benchmark-live.html`)](https://hatadong84-design.github.io/agent-eval-studio/benchmark-live.html) — Real API (`rule` vs `llm` vs `hybrid` on 24 stratified cases).
+> - [Interactive Showcase (`docs/index.html`)](https://hatadong84-design.github.io/agent-eval-studio/) — `vs Promptfoo / Langfuse / DeepEval` workbench.
+
+### Measured Hybrid Judging Benchmark (Real API · 24-Case Golden Set)
+
+Measured on `datasets/agent-eval-benchmark-24.jsonl` (target: `deepseek-ai/DeepSeek-V4.1-Flash`, judge: `deepseek-ai/DeepSeek-V3`, `2026-12-22 05:17 UTC`).
+
+| Strategy | Accuracy (Wilson 95% CI) | Cohen's κ | FNR | Tokens | Latency | LLM Calls |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `rule` (YAML Assertions) | 75.0% `[55.1%, 88.0%]` | `0.52` | 22.2% (4/18) | `0` | `0.02s` | `0 / 24` |
+| `llm` (Pure LLM-as-a-Judge) | 100.0% `[86.2%, 100.0%]` | `1.00` | 0.0% (0/18) | `6,331` | `55.43s` | `24 / 24` |
+| **`hybrid` (Rule → LLM)** | **100.0%** `[86.2%, 100.0%]` | **`1.00`** | **0.0%** (0/18) | **`4,886` (-22.8%)** | **`36.89s` (-33.4%)** | **`16 / 24`** |
 
 ---
 

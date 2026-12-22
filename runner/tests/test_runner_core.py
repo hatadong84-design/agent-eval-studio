@@ -496,6 +496,158 @@ def test_quick_eval_rejects_browser_adapter_with_clear_message() -> None:
         run_quick_eval(dataset_path=dataset_path, adapter_key="generic_web")
 
 
+def test_quick_eval_cli_human_summary_by_default_and_raw_with_json_flag() -> None:
+    import subprocess
+
+    repo_root = RUNNER_DIR.parent
+    dataset_path = repo_root / "datasets" / "demo-agent.jsonl"
+    with tempfile.TemporaryDirectory() as tmp:
+        out_html = Path(tmp) / "report.html"
+        proc_human = subprocess.run(
+            [
+                sys.executable,
+                str(RUNNER_DIR / "run.py"),
+                "eval",
+                "--dataset",
+                str(dataset_path),
+                "--adapter",
+                "mock",
+                "--out-html",
+                str(out_html),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc_human.returncode == 0
+        assert "评测完成" in proc_human.stdout
+        assert "report.html" in proc_human.stdout
+        assert '"results":' not in proc_human.stdout
+
+        proc_json = subprocess.run(
+            [
+                sys.executable,
+                str(RUNNER_DIR / "run.py"),
+                "eval",
+                "--dataset",
+                str(dataset_path),
+                "--adapter",
+                "mock",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc_json.returncode == 0
+        parsed = json.loads(proc_json.stdout)
+        assert parsed["total"] == 8
+
+
+def test_calibration_metrics_match_golden_formula() -> None:
+    from core.calibration import (
+        compare_judge_strategies,
+        compute_binary_metrics,
+        compute_cohens_kappa,
+        compute_matrix_3x3,
+        wilson_ci_95,
+    )
+
+    w = wilson_ci_95(7, 8)
+    assert w["n"] == 7 and w["N"] == 8
+    assert 0.5 < w["low"] < w["rate"] < w["high"] <= 1.0
+
+    points = [
+        {"truth": "pass", "pred": "pass"},
+        {"truth": "pass", "pred": "fail"},
+        {"truth": "fail", "pred": "fail"},
+        {"truth": "fail", "pred": "pass"},
+        {"truth": "unsupported", "pred": "unsupported"},
+        {"truth": "unsupported", "pred": "pass"},
+        {"truth": "fail", "pred": "review"},
+    ]
+    mat = compute_matrix_3x3(points)
+    assert mat["rows"]["pass"]["pass"] == 1
+    assert mat["rows"]["pass"]["fail"] == 1
+    assert mat["rows"]["fail"]["fail"] == 1
+    assert mat["rows"]["fail"]["pass"] == 1
+    assert mat["rows"]["unsupported"]["unsupported"] == 1
+    assert mat["rows"]["unsupported"]["pass"] == 1
+    assert mat["other"] == 1
+    assert mat["total"] == 7
+
+    binary = compute_binary_metrics(points)
+    assert binary["matrix"] == {"tp": 1, "fp": 1, "tn": 1, "fn": 1}
+    assert binary["fpr"]["rate"] == 0.5
+    assert binary["fnr"]["rate"] == 0.5
+
+    kappa = compute_cohens_kappa(
+        [
+            {"truth": "pass", "pred": "pass"},
+            {"truth": "fail", "pred": "fail"},
+            {"truth": "unsupported", "pred": "unsupported"},
+        ]
+    )
+    assert kappa == 1.0
+
+    cmp = compare_judge_strategies(
+        truth_list=["pass", "fail", "unsupported", "pass"],
+        rule_preds=["pass", "fail", "review", "pass"],
+        llm_preds=["pass", "fail", "unsupported", "pass"],
+        hybrid_preds=["pass", "fail", "unsupported", "pass"],
+        token_stats={"rule": 0, "llm": 1000, "hybrid": 250},
+        latency_stats={"rule": 0.01, "llm": 4.0, "hybrid": 1.1},
+    )
+    assert cmp["tokenReductionPct"] == 75.0
+    assert cmp["strategies"]["hybrid"]["kappa"] == 1.0
+
+
+def test_benchmark_24_dataset_schema_and_balance() -> None:
+    ds_path = RUNNER_DIR.parent / "datasets" / "agent-eval-benchmark-24.jsonl"
+    assert ds_path.is_file()
+    rows = [json.loads(line) for line in ds_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 24
+    strata: dict[str, int] = {}
+    for row in rows:
+        assert row["seq"] >= 1
+        assert row["content"]
+        assert row["expectedVerdict"] in ("pass", "fail", "unsupported")
+        assert isinstance(row["assertions"], list) and len(row["assertions"]) >= 1
+        assert row["rubric"]
+        strata[row["stratum"]] = strata.get(row["stratum"], 0) + 1
+    assert len(strata) == 6
+    assert all(count == 4 for count in strata.values())
+
+
+def test_golden_calibration_script_mock_mode() -> None:
+    import subprocess
+
+    script_path = RUNNER_DIR / "scripts" / "run_golden_calibration.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(__import__("os").environ)
+        env["LLM_API_KEY"] = ""
+        env["CAL_OUT_DIR"] = tmp
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+        out_json = Path(tmp) / "calibration-summary.json"
+        assert out_json.is_file()
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        assert data["mode"] == "mock"
+        assert "strategyComparison" in data
+        assert "models" in data
+
+
+
+
 
 
 

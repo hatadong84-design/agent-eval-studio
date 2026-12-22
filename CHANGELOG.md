@@ -2,6 +2,24 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.4.0] - 2026-12-22
+
+### Added
+- **24-Case Stratified Golden Benchmark & 3-Strategy Calibration (`rule` / `llm` / `hybrid`)**:
+  - Added `datasets/agent-eval-benchmark-24.jsonl` (6 balanced strata × 4 cases with `expectedVerdict`, declarative `assertions`, and `rubric`).
+  - Added `runner/core/calibration.py` — 1:1 Python port of `golden-metrics.ts` (`wilson_ci_95`, `compute_matrix_3x3`, `compute_binary_metrics`, `compute_cohens_kappa`, `compare_judge_strategies`).
+  - Added `runner/scripts/run_golden_calibration.py` and Windows launcher `scripts/run-golden-calibration.ps1` (hidden API-key input, never written to disk).
+  - **Real API calibration results** (`deepseek-ai/DeepSeek-V4.1-Flash` evaluated by `deepseek-ai/DeepSeek-V3`, 24 cases):
+    - `rule`: 75.0% accuracy (κ = `0.52`, FNR `22.2%`, 0 tokens, `0.02s`)
+    - `llm`: 100.0% accuracy (κ = `1.00`, FNR `0.0%`, `6,331` tokens, `55.43s`, `24/24` calls)
+    - `hybrid`: **100.0% accuracy (κ = `1.00`, FNR `0.0%`)** with **`4,886` tokens (-22.8%)**, **`36.89s` (-33.4%)**, **`16/24` LLM calls**
+- **Native Zero-DB Production Report Demos**:
+  - Added `scripts/run-blackbox-demo-report.mjs` driving real Playwright Chromium against `/demo-agent` and feeding native `buildReportHtml()` → `docs/production-report-demo.html` (8 inline base64 PNG screenshots, zero external CDN).
+  - Added `scripts/render-benchmark-report.mjs` rendering `reports/calibration/calibration-summary.json` through native `buildBenchmarkReportHtml()` → `docs/benchmark-live.html`.
+- **Architecture & Trade-offs Document (`ARCHITECTURE.md`)**: documents 5 key engineering trade-offs with Mermaid diagram and measured calibration benchmarks.
+- **Redesigned Interactive Showcase (`demo-studio.html` & `docs/index.html`)**: single-line Hero with `vs Promptfoo / Langfuse / DeepEval` differentiator pills, 4-panel interactive workbench, comparison table, and 3-choice dark quickstart cards.
+- **CLI UX Upgrade (`runner/run.py eval`)**: prints concise human-readable summary by default, with `--json` for raw JSON and `--open` to open HTML reports.
+
 ## [0.3.1] - 2026-12-22
 
 ### Added
