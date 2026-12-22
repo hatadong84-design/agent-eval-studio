@@ -57,7 +57,11 @@ const {
   evaluateEfficiency,
   deriveEfficiencyIssues,
   aggregateEfficiencyIssues,
+  summarizeEfficiency,
 } = require(path.join(ROOT, 'shared/efficiency-metrics.ts'));
+const {
+  aggregateBatchPipelineHealth,
+} = require(path.join(ROOT, 'shared/pipeline-diagnostics.ts'));
 
 const VERDICT_LABELS = {
   pass: '通过',
@@ -269,7 +273,8 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
     let screenshotTotal = 0;
     let inlineScreenshotTotal = 0;
     let readbackCount = 0;
-    const allEffIssues = [];
+    const allEffItems = [];
+    const pipelineInputs = [];
 
     const rows = dumped.runs.map((run) => {
       const seq = Number(run.seq);
@@ -312,18 +317,37 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
 
       const answer = String(run.answer || '');
       const durationSec = Number(run.answer_sec || 0);
+      let metricsObj = {};
+      try {
+        metricsObj = JSON.parse(run.metrics_json || '{}');
+      } catch {
+        metricsObj = {};
+      }
+      const trace = metricsObj.trace || null;
+      const caseMeta = {
+        module: 'overview',
+        accessMode: rb ? 'write' : 'readonly',
+      };
       const eff = evaluateEfficiency({
         seq,
         durationMs: durationSec * 1000,
         answer,
         question: String(run.content || ''),
-        caseMeta: {
-          module: 'overview',
-          accessMode: rb ? 'write' : 'readonly',
-        },
+        caseMeta,
+        trace,
       });
       const effItems = deriveEfficiencyIssues(eff);
-      allEffIssues.push(eff);
+      allEffItems.push(eff);
+      pipelineInputs.push({
+        seq,
+        answer,
+        durationMs: durationSec * 1000,
+        question: String(run.content || ''),
+        caseMeta,
+        efficiency: eff,
+        trace,
+        diagnostics: null,
+      });
 
       return {
         seq,
@@ -410,9 +434,9 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
         fallback: false,
       },
       qualityDiagnostics: null,
-      efficiency: null,
-      efficiencyIssues: aggregateEfficiencyIssues(allEffIssues),
-      pipelineHealth: null,
+      efficiency: summarizeEfficiency(allEffItems),
+      efficiencyIssues: aggregateEfficiencyIssues(allEffItems),
+      pipelineHealth: aggregateBatchPipelineHealth(pipelineInputs),
       inlineImageNotice: '',
       previous: null,
     });
