@@ -1713,12 +1713,16 @@ renderCmd();
 </html>
 """
 
-    out_path = REPO_ROOT / "demo-studio.html"
-    out_path.write_text(html, encoding="utf-8")
     docs_dir = REPO_ROOT / "docs"
     docs_dir.mkdir(exist_ok=True)
     (docs_dir / "demo-studio.html").write_text(html, encoding="utf-8")
     (docs_dir / "index.html").write_text(html, encoding="utf-8")
+    root_html = (
+        html.replace('href="./benchmark-live.html"', 'href="./docs/benchmark-live.html"')
+        .replace('href="./production-report-demo.html"', 'href="./docs/production-report-demo.html"')
+    )
+    out_path = REPO_ROOT / "demo-studio.html"
+    out_path.write_text(root_html, encoding="utf-8")
     print(f"SAVED: demo-studio.html, docs/demo-studio.html, docs/index.html ({len(html)} bytes)")
     return 0
 
