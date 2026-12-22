@@ -488,5 +488,14 @@ def test_quick_eval_cli_mock_generates_html_and_json() -> None:
         assert "<link rel=\"stylesheet\" href=\"http" not in html_text
 
 
+def test_quick_eval_rejects_browser_adapter_with_clear_message() -> None:
+    from core.quick_eval import run_quick_eval
+
+    dataset_path = RUNNER_DIR.parent / "datasets" / "demo-agent.jsonl"
+    with pytest.raises(ValueError, match="requires a Playwright browser"):
+        run_quick_eval(dataset_path=dataset_path, adapter_key="generic_web")
+
+
+
 
 

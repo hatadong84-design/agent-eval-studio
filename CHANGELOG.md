@@ -2,6 +2,18 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.3.1] - 2026-12-22
+
+### Added
+- **Zero-Install Local Interactive Demo Studio (`demo-studio.html` & `docs/demo-studio.html`)**: 3-in-1 offline HTML console comparing a real API run (`deepseek-ai/DeepSeek-V4.1-Flash`, 4/8 passed, median 2.50s / P90 25.07s) against the reference sandbox target, highlighting 2 real false positives (`Q1`/`Q4`) and 2 real false negatives (`Q6`/`Q7`) to illustrate why hybrid judging + Golden-set calibration matter.
+- **One-Click Local Launchers (`start.bat` / `start.sh`)**: interactive menu to open `demo-studio.html`, run mock CLI evaluation, run real multi-model benchmarks with hidden API key input, or launch Docker Compose.
+- **Windows Real-Model Benchmark Launcher (`scripts/run-real-benchmark.ps1`)**: provider presets (SiliconFlow, DeepSeek, Qwen, OpenAI, custom) with `Read-Host -AsSecureString` key handling.
+
+### Fixed
+- **`runner eval` browser adapter guard**: `runner/core/quick_eval.py` now raises a clear actionable error when passed a Playwright browser adapter (e.g. `generic_web`) instead of crashing with `AttributeError: 'NoneType' object has no attribute 'locator'`.
+- **Cross-platform README commands**: documented both Bash (`export`) and Windows PowerShell (`$env:`) instructions with exact runnable commands.
+- **Python SyntaxWarning**: escaped backslash in `scripts/build-demo-studio.py`.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

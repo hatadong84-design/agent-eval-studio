@@ -4,10 +4,10 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.3.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.3.1-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [Live Demo (Sample)](https://hatadong84-design.github.io/agent-eval-studio/) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [Demo Studio (Live Run)](https://hatadong84-design.github.io/agent-eval-studio/demo-studio.html) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
 
 ![Agent Eval Studio Offline Report Preview](./docs/assets/eval-report.png)
 
@@ -70,7 +70,18 @@ flowchart LR
 
 ## Quick Start
 
-### Option 0: 10-Second Zero-DB CLI (No Postgres / Node / Chromium)
+### Option 0: Double-Click Local Launcher / Zero-Install Demo Studio
+
+After cloning, double-click **`demo-studio.html`** (zero install, includes a real `DeepSeek-V4.1-Flash` API run vs reference sandbox comparison with 2 FP / 2 FN calibration notes) or launch **`start.bat`** (Windows) / **`./start.sh`** (macOS & Linux):
+
+```bash
+git clone https://github.com/hatadong84-design/agent-eval-studio.git
+cd agent-eval-studio
+# Windows: double-click start.bat (or demo-studio.html)
+# macOS / Linux: ./start.sh
+```
+
+Or run the headless zero-DB CLI directly (no Postgres / Node / Chromium):
 
 ```bash
 pip install -r runner/requirements.txt
@@ -112,23 +123,41 @@ npm run dev
 
 ## Connecting Your Own Agent
 
-### 1. OpenAI-Compatible API (`openai_api`)
+### 1. OpenAI-Compatible API (`openai_api` — Headless CLI)
 
 ```bash
-export TEST_SITE_KEY=openai_api
-export BASE_URL=https://api.openai.com/v1
-export LLM_API_KEY=your_api_key
-export LLM_MODEL=gpt-4o-mini
+# macOS / Linux
+export BASE_URL="https://api.deepseek.com/v1"
+export LLM_API_KEY="your_api_key"
+python runner/run.py eval \
+  --dataset datasets/demo-agent.jsonl \
+  --adapter openai_api \
+  --base-url "$BASE_URL" \
+  --model deepseek-chat \
+  --out-html reports/live-report.html
 ```
 
-### 2. Third-Party Web Agent (`generic_web`)
+```powershell
+# Windows PowerShell (interactive hidden API key prompt)
+powershell -ExecutionPolicy Bypass -File .\scripts\run-real-benchmark.ps1
+```
 
-Use one of the bundled presets or create your own YAML file:
+### 2. Third-Party Web Agent (`generic_web` — Playwright Console / Runner)
+
+Use one of the bundled presets (`dify.yaml` or `open-webui.yaml`) with the Playwright runner or Docker Compose console (`runner eval` is headless-only and will reject browser adapters with a clear hint):
 
 ```bash
+# macOS / Linux
 export TEST_SITE_KEY=generic_web
 export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
-# or: runner/adapters/presets/open-webui.yaml
+python runner/run.py run --batch-id my-batch --db ./reports/batch.db
+```
+
+```powershell
+# Windows PowerShell
+$env:TEST_SITE_KEY = "generic_web"
+$env:GENERIC_WEB_ADAPTER_CONFIG = "runner/adapters/presets/dify.yaml"
+python runner/run.py run --batch-id my-batch --db ./reports/batch.db
 ```
 
 ---

@@ -59,7 +59,7 @@ def main() -> int:
     p_judge.add_argument("--db", required=True)
     p_judge.add_argument("--json", action="store_true")
 
-    p_eval = sub.add_parser("eval", help="Zero-database CLI evaluation (mock / openai_api / generic_web)")
+    p_eval = sub.add_parser("eval", help="Zero-database headless CLI evaluation (mock / openai_api)")
     p_eval.add_argument("--dataset", required=True)
     p_eval.add_argument("--adapter", default="mock")
     p_eval.add_argument("--base-url", default="")

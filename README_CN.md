@@ -4,10 +4,10 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.3.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.3.1-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [在线报告演示 (Sample)](https://hatadong84-design.github.io/agent-eval-studio/) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [三合一体验台 (含真实 API 实测)](https://hatadong84-design.github.io/agent-eval-studio/demo-studio.html) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
 
 ![Agent Eval Studio 离线交互报告预览](./docs/assets/eval-report.png)
 
@@ -70,7 +70,18 @@ flowchart LR
 
 ## 快速上手
 
-### 方式零：10 秒零数据库 CLI 体验（无需 PostgreSQL / Node / Chromium）
+### 方式零：双击本地启动器 / 免安装体验台（推荐给下载者）
+
+克隆仓库后直接双击 **`demo-studio.html`**（零安装，内含真实 `DeepSeek-V4.1-Flash` API 实测 vs 参考靶场对比及 2 例 FP / 2 例 FN 校准解析），或运行 **`start.bat`**（Windows）/ **`./start.sh`**（macOS & Linux）：
+
+```bash
+git clone https://github.com/hatadong84-design/agent-eval-studio.git
+cd agent-eval-studio
+# Windows: 双击 start.bat 或 demo-studio.html
+# macOS / Linux: ./start.sh
+```
+
+也可以直接运行零数据库无头 CLI（无需 PostgreSQL / Node / Chromium）：
 
 ```bash
 pip install -r runner/requirements.txt
@@ -112,23 +123,41 @@ npm run dev
 
 ## 接入你自己的 Agent
 
-### 1. 标准 OpenAI-compatible API（`openai_api`）
+### 1. 标准 OpenAI-compatible API（`openai_api` — 无头 CLI）
 
 ```bash
-export TEST_SITE_KEY=openai_api
-export BASE_URL=https://api.openai.com/v1
-export LLM_API_KEY=your_api_key
-export LLM_MODEL=gpt-4o-mini
+# macOS / Linux
+export BASE_URL="https://api.deepseek.com/v1"
+export LLM_API_KEY="your_api_key"
+python runner/run.py eval \
+  --dataset datasets/demo-agent.jsonl \
+  --adapter openai_api \
+  --base-url "$BASE_URL" \
+  --model deepseek-chat \
+  --out-html reports/live-report.html
 ```
 
-### 2. 第三方 Web Agent（`generic_web`）
+```powershell
+# Windows PowerShell（交互式隐藏输入 API Key，不回显不落盘）
+powershell -ExecutionPolicy Bypass -File .\scripts\run-real-benchmark.ps1
+```
 
-直接复用内置预设模板或自定义 YAML 选择器配置：
+### 2. 第三方 Web Agent（`generic_web` — Playwright 执行器 / 控制台）
+
+复用内置 `dify.yaml` 或 `open-webui.yaml` 预设模板（注意：`runner eval` 为无头模式，若传入浏览器适配器会明确提示改用 `runner run` 或 Docker Compose）：
 
 ```bash
+# macOS / Linux
 export TEST_SITE_KEY=generic_web
 export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
-# 或：runner/adapters/presets/open-webui.yaml
+python runner/run.py run --batch-id my-batch --db ./reports/batch.db
+```
+
+```powershell
+# Windows PowerShell
+$env:TEST_SITE_KEY = "generic_web"
+$env:GENERIC_WEB_ADAPTER_CONFIG = "runner/adapters/presets/dify.yaml"
+python runner/run.py run --batch-id my-batch --db ./reports/batch.db
 ```
 
 ---

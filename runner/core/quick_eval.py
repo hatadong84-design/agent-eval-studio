@@ -444,6 +444,12 @@ def run_quick_eval(
                 extra=extra,
             )
         )
+        if getattr(adapter, "requires_browser", True):
+            raise ValueError(
+                f"Adapter '{adapter_key}' requires a Playwright browser session and cannot run in "
+                "zero-DB headless `runner eval`. Use `--adapter openai_api` or `--adapter mock` here, "
+                "or run browser adapters via `runner run --batch-id ... --db ...` / Docker Compose."
+            )
 
     for idx, case in enumerate(cases, start=1):
         seq = int(case.get("seq") or idx)
