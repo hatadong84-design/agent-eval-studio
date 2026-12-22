@@ -1039,6 +1039,37 @@ def test_sse_mapper_spy_invoked_and_dify_open_webui_fixtures() -> None:
     assert owui_tr.model_id == "qwen-plus"
 
 
+def test_bootstrap_kappa_ci_marks_degenerate() -> None:
+    from core.calibration import bootstrap_kappa_ci
+
+    # Zero variance within every truth stratum -> degenerate True
+    zero_var = (
+        [{"truth": "pass", "pred": "pass"}] * 18
+        + [{"truth": "fail", "pred": "fail"}] * 12
+        + [{"truth": "unsupported", "pred": "pass"}] * 6
+    )
+    res_deg = bootstrap_kappa_ci(zero_var, n_boot=200, seed=42)
+    assert res_deg["low"] == res_deg["high"]
+    assert res_deg["degenerate"] is True
+
+    # Empty sample -> degenerate True
+    res_empty = bootstrap_kappa_ci([], n_boot=200, seed=42)
+    assert res_empty["degenerate"] is True
+
+    # Non-zero variance within truth strata -> degenerate False
+    non_zero = (
+        [{"truth": "pass", "pred": "pass"}] * 15
+        + [{"truth": "pass", "pred": "fail"}] * 3
+        + [{"truth": "fail", "pred": "fail"}] * 9
+        + [{"truth": "fail", "pred": "pass"}] * 3
+        + [{"truth": "unsupported", "pred": "unsupported"}] * 4
+        + [{"truth": "unsupported", "pred": "fail"}] * 2
+    )
+    res_ok = bootstrap_kappa_ci(non_zero, n_boot=200, seed=42)
+    assert res_ok["low"] < res_ok["high"]
+    assert res_ok["degenerate"] is False
+
+
 
 
 

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.5.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.5.1-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Interactive Studio](https://hatadong84-design.github.io/agent-eval-studio/) · [Architecture](./ARCHITECTURE.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
@@ -26,8 +26,10 @@ Measured on `datasets/agent-eval-calibration-36.jsonl` (`24` live + `12` near-mi
 | Strategy | Strict 3-Class (Wilson 95% CI) | Binary `pass/fail` (N=30) | Macro-F1 | Cohen's κ (95% Boot CI) | Fail False-Pass | Pass False-Alarm | Unsupported False-Pass | Tokens | Latency | LLM Calls |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `rule` (YAML Assertions) | `<!-- CLAIM:rule_acc -->28/36 (77.8%)<!-- /CLAIM:rule_acc -->` `[61.9%, 88.3%]` | `24/30 (80.0%)` | `0.78` | `<!-- CLAIM:rule_kappa -->0.63<!-- /CLAIM:rule_kappa -->` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.018s` | `0 / 36` |
-| `llm` (Blind Cross-Family) | `30/36 (83.3%)` `[68.1%, 92.1%]` | **`30/30 (100.0%)`** | `0.93` | `0.70` `[0.70, 0.70]` | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
+| `llm` (Blind Cross-Family) | `30/36 (83.3%)` `[68.1%, 92.1%]` | **`30/30 (100.0%)`** | `0.93` | `0.70` `degenerate`\* | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
 | **`hybrid` (Rule → LLM)** | `<!-- CLAIM:hybrid_acc -->28/36 (77.8%)<!-- /CLAIM:hybrid_acc -->` `[61.9%, 88.3%]` | `28/30 (93.3%)` | `0.86` | `<!-- CLAIM:hybrid_kappa -->0.59<!-- /CLAIM:hybrid_kappa -->` `[0.43, 0.70]` | `2/12 (16.7%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | **`7,751`** (`-<!-- CLAIM:token_reduction -->25.1%<!-- /CLAIM:token_reduction -->`) | **`43.96s`** (`-<!-- CLAIM:latency_reduction -->25.0%<!-- /CLAIM:latency_reduction -->`) | **`25 / 36`** |
+
+<sub>\* `degenerate`: zero prediction variance within every truth stratum (`18/18 pass`, `12/12 fail`, `6/6 unsupported → pass`), so stratified bootstrap cannot estimate interval width at `n=36`; refer to the per-class Wilson CIs.</sub>
 
 > **Honest Scope Note**: This is a 36-case *smoke calibration* (not a full generalization benchmark). Removing label leakage immediately revealed a real engineering insight: while cross-family `Qwen2.5-72B-Instruct` achieved `30/30` on binary `pass/fail`, it classified **all `6/6` honest `unsupported` refusals as `pass`**. Because Hybrid currently routes `boundary_refusal` cases to the LLM, it lost Rule's `4/6` `unsupported` recall while eliminating all `3/18` false alarms and saving **25.1% tokens / 25.0% latency** (real API usage, `tokenEstimated: false`).
 

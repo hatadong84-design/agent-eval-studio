@@ -2,6 +2,16 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.5.1] - 2026-12-22
+
+### Fixed
+- **`production-report-demo.html` `undefined.` regression (P1)**: added explicit `index` (1–3) to `pipelineLayers` in `scripts/run-blackbox-demo-report.mjs` with a self-check assertion against `undefined.`, added defensive fallback `layer.index ?? idx + 1` in `server/modules/test-bench/test-bench-report-template.ts`, and dynamically rendered the summary toggle label as `查看规则自动汇总` when no AI review exists (`完整 AI 总结` otherwise).
+- **Degenerate κ bootstrap CI labeling (P1)**: added boolean `degenerate` field to `bootstrap_kappa_ci()` in `runner/core/calibration.py` (`True` when empty or `lo == hi`) and rendered zero-width intervals in `scripts/render-benchmark-report.mjs` as `degenerate（组内预测零方差，n=36 无法估计区间；请参考下方 per-class Wilson 区间）` instead of `[0.70, 0.70]`.
+- **Homepage 3-class primary metric parity (P2)**: updated `scripts/build-demo-studio.py` so `proof-bar` displays `Rule`, `LLM`, and `Hybrid` 3-class metrics side by side while keeping all `data-claim` markers intact, and aligned Screen 2 (`w3_new`) and Screen 1 (`Q15`) copy in both ZH and EN to lead with 3-class primary metrics before binary `pass/fail`.
+
+### Tests
+- Added regression tests covering missing `layer.index` / rule-summary button text (`tests/report/test_report_format.cjs`), degenerate `kappaCI` rendering (`tests/calibration-gates.test.cjs`), and `bootstrap_kappa_ci()` `degenerate` flag (`runner/tests/test_runner_core.py`).
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

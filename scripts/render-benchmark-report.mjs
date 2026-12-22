@@ -100,10 +100,20 @@ function renderModelSection(model, isPrimary) {
   const mainRows = strats
     .map(({ key, name, d }) => {
       const kci = d.kappaCI || {};
+      const sampleN = d.total ?? results.length;
+      const isDegenerate =
+        kci.degenerate === true ||
+        (kci.low !== null &&
+          kci.low !== undefined &&
+          kci.high !== null &&
+          kci.high !== undefined &&
+          Math.abs(Number(kci.high) - Number(kci.low)) < 1e-9);
       const kciText =
         kci.low === null || kci.low === undefined
           ? 'N/A'
-          : `[${fmtNum(kci.low)}, ${fmtNum(kci.high)}] (n_boot=${kci.n_boot_valid})`;
+          : isDegenerate
+            ? `degenerate（组内预测零方差，n=${sampleN} 无法估计区间；请参考下方 per-class Wilson 区间）`
+            : `[${fmtNum(kci.low)}, ${fmtNum(kci.high)}] (n_boot=${kci.n_boot_valid})`;
       const calls =
         key === 'rule'
           ? `0 / ${results.length}`

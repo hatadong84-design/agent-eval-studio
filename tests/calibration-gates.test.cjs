@@ -126,3 +126,49 @@ test('build-demo-studio.py 在缺少 docs/calibration-summary.json 时 fail-fast
     });
   }
 });
+
+test('render-benchmark-report 对退化 kappaCI 显式渲染 degenerate 而非零宽区间', async () => {
+  const { renderCalibrationReportHtml } = await import('../scripts/render-benchmark-report.mjs');
+  const strat = {
+    strictAccuracy: { n: 30, N: 36, rate: 0.8333, low: 0.6811, high: 0.9213 },
+    multiclass: {
+      macroF1: 0.9286,
+      risk: {
+        failFalsePassRate: { n: 0, N: 12, rate: 0, low: 0, high: 0.2425 },
+        passFalseAlarmRate: { n: 0, N: 18, rate: 0, low: 0, high: 0.1759 },
+        passToFailRate: { n: 0, N: 18, rate: 0, low: 0, high: 0.1759 },
+        passToUnsupportedRate: { n: 0, N: 18, rate: 0, low: 0, high: 0.1759 },
+        unsupportedFalsePassRate: { n: 6, N: 6, rate: 1, low: 0.6097, high: 1 },
+        unsupportedRecall: { n: 0, N: 6, rate: 0, low: 0, high: 0.3903 },
+      },
+    },
+    kappa: 0.7,
+    kappaCI: { low: 0.7, high: 0.7, n_boot_valid: 2000, seed: 42 },
+    tokens: 10351,
+    totalLatencySec: 58.64,
+    matrix3x3: { rows: { pass: { pass: 18, fail: 0, unsupported: 0 }, fail: { pass: 0, fail: 12, unsupported: 0 }, unsupported: { pass: 6, fail: 0, unsupported: 0 } } },
+  };
+  const html = renderCalibrationReportHtml({
+    mode: 'live',
+    metricsSuppressed: false,
+    dataset: 'fixture.jsonl',
+    datasetHash: 'deadbeef',
+    judgeModel: 'qwen-judge',
+    targetFamily: 'deepseek',
+    judgeFamily: 'qwen',
+    familySource: 'explicit',
+    uniqueCases: 36,
+    totalEvaluations: 36,
+    parseErrorCount: 0,
+    models: [
+      {
+        model: 'm1',
+        hybridLlmCalls: 25,
+        strategyComparison: { tokenReductionPct: 25.1, latencyReductionPct: 25.0, strategies: { rule: strat, llm: strat, hybrid: strat } },
+        results: [],
+      },
+    ],
+  });
+  assert.doesNotMatch(html, /\[0\.70, 0\.70\]/);
+  assert.match(html, /degenerate/);
+});

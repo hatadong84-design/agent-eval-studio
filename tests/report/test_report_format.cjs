@@ -1017,3 +1017,22 @@ test('AI 总结顶部概览使用当前实测计数并标注旧快照', () => {
   );
   assert.match(html, /缓存总结计数已过期，以当前实测为准/);
 });
+
+test('缺少 layer.index 时不渲染 undefined.，且无 AI 复核时按钮显示查看规则自动汇总', () => {
+  const layersWithoutIndex = makeLayers().map(({ index: _omit, ...rest }) => rest);
+  const html = buildReportHtml(
+    makeInput({
+      rows: [
+        makeRow(11, { aiReview: null, pipelineLayers: layersWithoutIndex }),
+        makeRow(12, { aiReview: null, pipelineLayers: layersWithoutIndex }),
+      ],
+    }),
+  );
+  assert.equal(html.includes('undefined.'), false);
+  assert.match(html, /1\. 提示词与输出/);
+  assert.match(html, /2\. 知识库与检索/);
+  assert.match(html, /3\. 工具调度与接口/);
+  assert.match(html, /4\. 底层数据与效率/);
+  assert.match(html, /查看规则自动汇总/);
+  assert.doesNotMatch(html, /<span>完整 AI 总结<\/span>/);
+});

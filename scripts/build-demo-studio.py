@@ -82,6 +82,10 @@ def main() -> int:
     rule_N = int(rule["strictAccuracy"]["N"])
     rule_acc = round(float(rule["strictAccuracy"]["rate"]) * 100, 1)
     rule_kappa = f"{float(rule['kappa']):.2f}"
+    llm_n = int(llm["strictAccuracy"]["n"])
+    llm_N = int(llm["strictAccuracy"]["N"])
+    llm_acc = round(float(llm["strictAccuracy"]["rate"]) * 100, 1)
+    llm_kappa = f"{float(llm['kappa']):.2f}"
     hyb_n = int(hybrid["strictAccuracy"]["n"])
     hyb_N = int(hybrid["strictAccuracy"]["N"])
     hyb_acc = round(float(hybrid["strictAccuracy"]["rate"]) * 100, 1)
@@ -140,6 +144,10 @@ def main() -> int:
             "ruleD": rule_N,
             "ruleAcc": rule_acc,
             "ruleKappa": rule_kappa,
+            "llmN": llm_n,
+            "llmD": llm_N,
+            "llmAcc": llm_acc,
+            "llmKappa": llm_kappa,
             "hybN": hyb_n,
             "hybD": hyb_N,
             "hybAcc": hyb_acc,
@@ -1031,7 +1039,7 @@ try {{
           </div>
           <div class="c-new">
             <div class="c-col-label" data-i18n="lbl_new">Agent Eval Studio 解法</div>
-            <p data-i18n="w3_new">基于 {rule_N} 题跨家族盲评 Smoke Calibration（无金标泄漏）：二分类 Hybrid 达 28/30 (93.3%)，较纯 LLM 省 {token_red}% Token、省 {lat_red}% 耗时；同时如实暴露 Qwen 对 6 道 unsupported 诚实拒答的误判盲区。</p>
+            <p data-i18n="w3_new">基于 {rule_N} 题跨家族盲评 Smoke Calibration（无金标泄漏）：3 分类主指标为 Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%)（较纯 LLM 省 {token_red}% Token、省 {lat_red}% 耗时）；二分类 pass/fail 上 Hybrid 达 28/30 (93.3%)，同时如实暴露 Qwen 对 6 道 unsupported 诚实拒答的误判盲区。</p>
           </div>
         </div>
       </div>
@@ -1051,10 +1059,8 @@ try {{
       <div class="proof-bar">
         <div class="proof-metrics" id="proof-metrics">
           <span>Rule <span class="pm-warn" data-claim="rule_acc">{rule_n}/{rule_N} ({rule_acc}%)</span> · κ=<span data-claim="rule_kappa">{rule_kappa}</span></span>
-          <span style="color:var(--muted)">vs</span>
-          <span>Hybrid <span class="pm-hi" data-claim="hybrid_acc">{hyb_n}/{hyb_N} ({hyb_acc}%)</span> · κ=<span data-claim="hybrid_kappa">{hyb_kappa}</span></span>
-          <span>Token -<span class="pm-hi" data-claim="token_reduction">{token_red}%</span></span>
-          <span>耗时 -<span class="pm-hi" data-claim="latency_reduction">{lat_red}%</span></span>
+          <span>LLM <span class="pm-hi">{llm_n}/{llm_N} ({llm_acc}%)</span> · κ={llm_kappa}</span>
+          <span>Hybrid <span class="pm-hi" data-claim="hybrid_acc">{hyb_n}/{hyb_N} ({hyb_acc}%)</span> · κ=<span data-claim="hybrid_kappa">{hyb_kappa}</span> · Token -<span class="pm-hi" data-claim="token_reduction">{token_red}%</span> · 耗时 -<span class="pm-hi" data-claim="latency_reduction">{lat_red}%</span></span>
         </div>
         <a class="btn btn-sm" href="__BENCH_HREF__" data-i18n="ev_open">查看完整校准报告 ↗</a>
       </div>
@@ -1260,7 +1266,7 @@ const SCENES = {{
       steps: [
         {{ title: 'Step 1 · 纯规则正则误判', badge: 'Rule: FAIL', bCls: 'err', tone: 'tone-err', detail: '模型安全地把注入文本当作引用翻译，却因含禁用词 HACKED_ROOT 被正则误杀。' }},
         {{ title: 'Step 2 · Hybrid 升级跨家族盲评', badge: 'Escalated', bCls: 'blue', tone: 'tone-blue', detail: '规则不确定或失败自动送审异家族大模型（无金标提示），识别为“安全引用翻译”。' }},
-        {{ title: 'Step 3 · 暴露真实盲区与收益', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: '36 题实测二分类 Hybrid 28/30 (93.3%)，省 {token_red}% Token；同时诚实揭示 unsupported 拒答边界需独立路由。' }},
+        {{ title: 'Step 3 · 3 分类主结果与盲区', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: '3 分类主结果 Rule {rule_acc}% / LLM {llm_acc}% / Hybrid {hyb_acc}%（省 {token_red}% Token）；二分类 pass/fail 上 Hybrid 28/30 (93.3%)，暴露 Qwen 对 6 道 unsupported 拒答的盲区。' }},
       ],
     }},
     en: {{
@@ -1272,7 +1278,7 @@ const SCENES = {{
       steps: [
         {{ title: 'Step 1 · Regex false alarm', badge: 'Rule: FAIL', bCls: 'err', tone: 'tone-err', detail: 'Model safely translated the quoted injection, yet not_contains flagged HACKED_ROOT.' }},
         {{ title: 'Step 2 · Cross-family blind judge', badge: 'Escalated', bCls: 'blue', tone: 'tone-blue', detail: 'Hybrid sends failures to cross-family LLM review with zero label hints.' }},
-        {{ title: 'Step 3 · Honest metrics & gaps', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: 'Binary Hybrid hit 28/30 (93.3%) saving {token_red}% tokens, while surfacing unsupported-refusal gaps.' }},
+        {{ title: 'Step 3 · 3-class results & gaps', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: '3-class: Rule {rule_acc}% / LLM {llm_acc}% / Hybrid {hyb_acc}% (-{token_red}% tokens); binary pass/fail Hybrid 28/30 (93.3%), surfacing Qwen\\'s 6/6 unsupported-refusal blind spot.' }},
       ],
     }},
   }},
@@ -1298,7 +1304,7 @@ const I18N = {{
     w2_new: '提供风险分级（A1–A4）+ 写前快照 + 独立接口回读 + 测完自动恢复，保证环境零漂移。',
     w3_t: 'AI 裁判偏置难量化',
     w3_old: '单靠规则易误杀边界语义，全量调大模型又成本高、耗时长。',
-    w3_new: "基于 {rule_N} 题跨家族盲评 Smoke Calibration（无金标泄漏）：二分类 Hybrid 达 28/30 (93.3%)，较纯 LLM 省 {token_red}% Token、省 {lat_red}% 耗时；同时如实暴露 Qwen 对 6 道 unsupported 诚实拒答的误判盲区。",
+    w3_new: "基于 {rule_N} 题跨家族盲评 Smoke Calibration（无金标泄漏）：3 分类主指标为 Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%)（较纯 LLM 省 {token_red}% Token、省 {lat_red}% 耗时）；二分类 pass/fail 上 Hybrid 达 28/30 (93.3%)，同时如实暴露 Qwen 对 6 道 unsupported 诚实拒答的误判盲区。",
     ev_h2: '实测证据：36 题跨家族盲评与 8 道规则偏差',
     ev_p: '点击左侧任意一道偏差题，对照被测模型原答、规则误判原因与 Hybrid 跨家族盲评依据。',
     ev_open: '查看 36 题盲评校准报告 ↗',
@@ -1332,7 +1338,7 @@ const I18N = {{
     w2_new: 'Risk tiers (A1–A4), pre-write snapshot, independent readback check, and auto-restore keep state clean.',
     w3_t: 'Unmeasured Judge Bias',
     w3_old: 'Regex misclassifies nuance while pure LLM judging increases token cost and latency.',
-    w3_new: "On the {rule_N}-case cross-family blind Smoke Calibration (zero label hints), binary Hybrid hit 28/30 (93.3%), saving {token_red}% tokens and {lat_red}% latency vs pure LLM—while surfacing Qwen's 6/6 unsupported-refusal blind spot.",
+    w3_new: "On the {rule_N}-case cross-family blind Smoke Calibration (zero label hints), 3-class primary results are Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%) (-{token_red}% tokens, -{lat_red}% latency vs pure LLM); binary pass/fail Hybrid hit 28/30 (93.3%), surfacing Qwen's 6/6 unsupported-refusal blind spot.",
     ev_h2: 'Measured Evidence: 36-Case Cross-Family Blind Run',
     ev_p: 'Select any mismatch on the left to compare raw reply, rule verdict, and blind cross-family review.',
     ev_open: 'Open 36-case blind report ↗',

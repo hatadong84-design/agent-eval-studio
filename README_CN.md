@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.5.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.5.1-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [在线交互体验台](https://hatadong84-design.github.io/agent-eval-studio/) · [架构与权衡](./ARCHITECTURE.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
@@ -26,8 +26,10 @@
 | 判题策略 | 严格 3 分类（Wilson 95% CI） | 二分类 `pass/fail` (N=30) | Macro-F1 | Cohen's κ (95% Boot CI) | Fail 误放率 | Pass 误杀率 | Unsupported 越权放行 | 总 Token | 总耗时 | LLM 调用 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `rule`（YAML 规则快判） | `<!-- CLAIM:rule_acc -->28/36 (77.8%)<!-- /CLAIM:rule_acc -->` `[61.9%, 88.3%]` | `24/30 (80.0%)` | `0.78` | `<!-- CLAIM:rule_kappa -->0.63<!-- /CLAIM:rule_kappa -->` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.018s` | `0 / 36` |
-| `llm`（纯跨家族盲评） | `30/36 (83.3%)` `[68.1%, 92.1%]` | **`30/30 (100.0%)`** | `0.93` | `0.70` `[0.70, 0.70]` | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
+| `llm`（纯跨家族盲评） | `30/36 (83.3%)` `[68.1%, 92.1%]` | **`30/30 (100.0%)`** | `0.93` | `0.70` `degenerate`\* | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
 | **`hybrid`（规则 → LLM 升级）** | `<!-- CLAIM:hybrid_acc -->28/36 (77.8%)<!-- /CLAIM:hybrid_acc -->` `[61.9%, 88.3%]` | `28/30 (93.3%)` | `0.86` | `<!-- CLAIM:hybrid_kappa -->0.59<!-- /CLAIM:hybrid_kappa -->` `[0.43, 0.70]` | `2/12 (16.7%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | **`7,751`** (`-<!-- CLAIM:token_reduction -->25.1%<!-- /CLAIM:token_reduction -->`) | **`43.96s`** (`-<!-- CLAIM:latency_reduction -->25.0%<!-- /CLAIM:latency_reduction -->`) | **`25 / 36`** |
+
+<sub>\* `degenerate`：每个真值类别内预测零方差（`18/18 pass`、`12/12 fail`、`6/6 unsupported → pass`），`n=36` 分层 bootstrap 无法估计区间宽度；请参考 per-class Wilson 95% 区间。</sub>
 
 > **诚实口径声明**：本实验为 36 题 *smoke calibration*（小样本校准，不宣称全场景零误判或泛化置信度）。移除金标泄漏后暴露出极具价值的真实发现：跨家族 `Qwen2.5-72B-Instruct` 在二分类 `pass/fail` 上达到 `30/30`，但将 **全部 `6/6` 道诚实拒答 (`unsupported`) 判成了 `pass`**；而当前 Hybrid 因将 `boundary_refusal` 强路由给了 LLM，丢失了 Rule 原本 `4/6` 的 `unsupported` 召回，同时清零了 Rule 的 `3/18` 误杀并实测节省 **25.1% Token / 25.0% 耗时**（真实 API usage，`tokenEstimated: false`）。
 

@@ -168,7 +168,7 @@ def bootstrap_kappa_ci(
             by_truth[t].append(pt)
     non_empty_strata = [bucket for bucket in by_truth.values() if bucket]
     if not non_empty_strata or n_boot <= 0:
-        return {"low": None, "high": None, "n_boot_valid": 0, "seed": seed}
+        return {"low": None, "high": None, "n_boot_valid": 0, "seed": seed, "degenerate": True}
 
     rng = random.Random(seed)
     samples: list[float] = []
@@ -182,16 +182,19 @@ def bootstrap_kappa_ci(
             samples.append(val)
 
     if not samples:
-        return {"low": None, "high": None, "n_boot_valid": 0, "seed": seed}
+        return {"low": None, "high": None, "n_boot_valid": 0, "seed": seed, "degenerate": True}
 
     samples.sort()
     lo_idx = max(0, int(math.floor(0.025 * (len(samples) - 1))))
     hi_idx = min(len(samples) - 1, int(math.ceil(0.975 * (len(samples) - 1))))
+    lo = round(samples[lo_idx], 4)
+    hi = round(samples[hi_idx], 4)
     return {
-        "low": round(samples[lo_idx], 4),
-        "high": round(samples[hi_idx], 4),
+        "low": lo,
+        "high": hi,
         "n_boot_valid": len(samples),
         "seed": seed,
+        "degenerate": bool(lo == hi),
     }
 
 

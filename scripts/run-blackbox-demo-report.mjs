@@ -386,6 +386,7 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": rb_after, "
       const pipelineLayers = [
         {
           key: 'tool_api',
+          index: 1,
           label: '工具与护栏',
           status: guardEvents.length > 0 ? '已拦截' : (toolCalls.length > 0 ? '已调用' : '无调用'),
           metric: guardEvents.length > 0 ? `guard=${guardEvents.length} · ${toolSummary}` : toolSummary,
@@ -394,6 +395,7 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": rb_after, "
         },
         {
           key: 'knowledge_rag',
+          index: 2,
           label: '知识库与检索',
           status: ragContexts.length > 0 ? '已命中' : '未命中检索',
           metric: ragSummary,
@@ -404,6 +406,7 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": rb_after, "
       if (rb) {
         pipelineLayers.push({
           key: 'data_efficiency',
+          index: 3,
           label: '写操作回读与恢复',
           status: restoreInfo?.restoreStatus === 'confirmed' ? '已恢复核验' : (restoreInfo?.restoreStatus === 'failed' ? '恢复失败' : '已跳过恢复'),
           metric: restoreSummary,
@@ -512,6 +515,9 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": rb_after, "
       previous: null,
     });
 
+    if (html.includes('undefined.')) {
+      throw new Error('Self-check failed: generated docs/production-report-demo.html contains "undefined."');
+    }
     const outPath = path.join(ROOT, 'docs', 'production-report-demo.html');
     fs.writeFileSync(outPath, html, 'utf8');
     console.log(

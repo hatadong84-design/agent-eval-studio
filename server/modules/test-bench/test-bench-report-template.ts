@@ -484,6 +484,8 @@ const renderExecBox = (input: ReportTemplateInput): string => {
     efficiencyBits.length > 0
       ? `，<span class="txt-warn">${escapeHtml(efficiencyBits.join('、'))}</span>`
       : '';
+  const hasAiReview = input.rows.some((row) => Boolean(row.aiReview));
+  const summaryToggleLabel = hasAiReview ? '完整 AI 总结' : '查看规则自动汇总';
   return `<div class="exec-box">
     <p class="exec-text"><strong>核心结论：</strong>本批 ${formatCount(
       input.total,
@@ -495,7 +497,7 @@ const renderExecBox = (input: ReportTemplateInput): string => {
       kpi.effectiveTotal,
     )}${deltaText}）。${failText}${efficiencyText}。</p>
     <button type="button" class="ai-toggle no-print" id="btn-ai-toggle" aria-expanded="false" aria-controls="ai-full">
-      <span>完整 AI 总结</span>
+      <span>${summaryToggleLabel}</span>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
   </div>`;
@@ -1050,8 +1052,8 @@ const renderModalBody = (row: ReportRowView): string => {
     }
     <div class="m-pipeline">${layers
       .map(
-        (layer) =>
-          `<div class="mp-node"><span class="mp-name">${layer.index}. ${escapeHtml(
+        (layer, idx) =>
+          `<div class="mp-node"><span class="mp-name">${layer.index ?? idx + 1}. ${escapeHtml(
             layer.label,
           )}</span><span class="mp-state${toneClass(
             layer.tone,
