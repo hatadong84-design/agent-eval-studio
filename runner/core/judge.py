@@ -365,8 +365,11 @@ def judge_batch_db(conn: Any, batch_id: str) -> int:
                 fact_check = {}
 
         latency_ms = None
-        if "answer_ms" in run.keys() and run["answer_ms"] is not None:
+        row_keys = run.keys()
+        if "answer_ms" in row_keys and run["answer_ms"] is not None:
             latency_ms = float(run["answer_ms"])
+        elif "answer_sec" in row_keys and run["answer_sec"] is not None:
+            latency_ms = float(run["answer_sec"]) * 1000.0
 
         result = evaluate_run_rule(
             question=str(run["case_content"] or ""),

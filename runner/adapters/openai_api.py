@@ -20,6 +20,7 @@ class OpenAiApiAdapter(SiteAdapter):
     """
 
     site_key = "openai_api"
+    requires_browser = False
 
     def __init__(self, config: AdapterConfig) -> None:
         super().__init__(config)
@@ -32,6 +33,9 @@ class OpenAiApiAdapter(SiteAdapter):
         self.system_prompt = str(config.extra.get("system_prompt") or "").strip()
         self._last_answer = ""
         self._last_trace: dict[str, Any] = {}
+
+    def get_last_trace(self) -> dict[str, Any]:
+        return dict(self._last_trace) if isinstance(self._last_trace, dict) else {}
 
     def sse_url_pattern(self) -> str:
         return "/chat/completions"

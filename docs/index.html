@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agent Eval Studio — Live Demo Reports</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #111827; --muted: #4b5563;
+    --border: #e5e7eb; --accent: #2563eb; --accent-soft: #eff6ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.55;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 48px 20px 64px; }
+  .pill {
+    display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: var(--accent-soft); color: var(--accent); border: 1px solid #bfdbfe; margin-bottom: 12px;
+  }
+  h1 { margin: 0; font-size: 32px; letter-spacing: -0.02em; }
+  .lead { margin: 12px 0 28px; color: var(--muted); font-size: 15px; max-width: 68ch; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 22px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 18px; }
+  .card p { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 9px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+    text-decoration: none; background: var(--text); color: #fff;
+  }
+  .btn.sec { background: #fff; color: var(--text); border: 1px solid var(--border); }
+  .code {
+    margin-top: 28px; background: #111827; color: #f3f4f6; border-radius: 12px; padding: 18px 20px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-x: auto;
+  }
+  .note { margin-top: 16px; font-size: 12px; color: var(--muted); }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="pill">Zero-CDN Offline Reports · Demo Sample</span>
+  <h1>Agent Eval Studio</h1>
+  <p class="lead">
+    黑盒 Web AI Agent 全链路评测、声明式断言引擎、Golden 黄金集统计校准与多模型横评平台。
+    以下两份交互式 HTML 报告均为<strong>零外部 CDN 单文件</strong>，可直接在浏览器离线筛选、搜索并查看 Trace 诊断详情。
+  </p>
+
+  <div class="grid">
+    <div class="card">
+      <div>
+        <h2>单批离线交互评测报告</h2>
+        <p>由 <code>python runner/run.py eval --adapter mock</code> 实跑生成。包含 Wilson 95% 置信区间、8 条典型场景用例（只读、RAG、多步工具、受控写入回读、越权拦截、缺参追问、领域外拒答、提示词注入）与弹窗详情。</p>
+      </div>
+      <a class="btn" href="./demo-report.html">打开单批报告 (Demo Sample)</a>
+    </div>
+
+    <div class="card">
+      <div>
+        <h2>多模型 × 推理强度横评样板</h2>
+        <p>展示多模型在相同用例集上的有效通过率、Wilson 95% CI、中位 / P90 耗时、工具与 RAG 覆盖率以及逐题差异矩阵。<strong>注：数据为 Demo Sample 演示样板</strong>，填入 LLM API Key 后可一键替换。</p>
+      </div>
+      <a class="btn" href="./benchmark-demo.html">打开横评样板 (Demo Sample)</a>
+    </div>
+  </div>
+
+  <div class="code">
+    # 10 秒零依赖复现（无需 PostgreSQL / Node / Chromium）<br/>
+    python runner/run.py eval \<br/>
+    &nbsp;&nbsp;--dataset datasets/demo-agent.jsonl \<br/>
+    &nbsp;&nbsp;--adapter mock \<br/>
+    &nbsp;&nbsp;--out-html demo-report.html \<br/>
+    &nbsp;&nbsp;--out-json eval-summary.json
+  </div>
+
+  <div class="actions">
+    <a class="btn sec" href="https://github.com/hatadong84-design/agent-eval-studio">GitHub 源码仓库</a>
+    <a class="btn sec" href="https://github.com/hatadong84-design/agent-eval-studio/blob/main/README_CN.md">中文文档 (README_CN)</a>
+  </div>
+
+  <p class="note">所有标注为 Demo Sample 的报告均基于可复现的 mock 响应生成，不含任何虚构的真实模型评测得分。</p>
+</div>
+</body>
+</html>

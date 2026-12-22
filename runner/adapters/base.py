@@ -20,12 +20,17 @@ class AdapterConfig:
 
 
 class SiteAdapter(ABC):
-    """Standard lifecycle interface for driving any Web-based AI Agent via Playwright."""
+    """Standard lifecycle interface for driving any Web-based AI Agent via Playwright or HTTP."""
 
     site_key: str = "base"
+    requires_browser: bool = True
 
     def __init__(self, config: AdapterConfig) -> None:
         self.config = config
+
+    def get_last_trace(self) -> dict[str, Any]:
+        """Return canonical trace captured during the most recent `send_prompt` call."""
+        return {}
 
     @abstractmethod
     def login(self, page: Any, config: AdapterConfig) -> bool:

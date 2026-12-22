@@ -2,7 +2,16 @@
 
 **Black-box Web AI Agent Evaluation, Golden-Set Calibration & Multi-Model Benchmarking Studio**
 
-[English](./README.md) · [简体中文](./README_CN.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
+[![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.3.0-green.svg)](./CHANGELOG.md)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
+
+[English](./README.md) · [简体中文](./README_CN.md) · [Live Demo (Sample)](https://hatadong84-design.github.io/agent-eval-studio/) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
+
+![Agent Eval Studio Offline Report Preview](./docs/assets/eval-report.png)
+
+> **Interactive Preview (`[Demo Sample]`)**: Click through the [Single-Batch Offline Report](./docs/demo-report.html) or the [Multi-Model Benchmark Matrix](./docs/benchmark-demo.html) generated with zero external CDN dependencies.
 
 ---
 
@@ -59,9 +68,21 @@ flowchart LR
 
 ---
 
-## Quick Start (3 Minutes)
+## Quick Start
 
-### Option A: Docker Compose (Recommended)
+### Option 0: 10-Second Zero-DB CLI (No Postgres / Node / Chromium)
+
+```bash
+pip install -r runner/requirements.txt
+python runner/run.py eval \
+  --dataset datasets/demo-agent.jsonl \
+  --adapter mock \
+  --out-html reports/demo-report.html \
+  --out-json reports/eval-summary.json \
+  --fail-on-error
+```
+
+### Option 1: Docker Compose Full Console (Recommended)
 
 ```bash
 cp .env.example .env
@@ -117,8 +138,21 @@ export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
 ```bash
 npm run check:hygiene                                  # Secret & private-URL hygiene gate
 npm run type:check                                     # TypeScript checks (server & client)
-npm test                                               # Node unit tests (83 cases)
-python -m pytest runner/tests/test_runner_core.py -v   # Python runner tests (8 cases)
+npm test                                               # Node unit tests (84 cases)
+python -m pytest runner/tests/test_runner_core.py -v   # Python runner tests (11 cases)
+```
+
+---
+
+## Real-Model Benchmark Script
+
+When you are ready to replace `[Demo Sample]` outputs with real model numbers:
+
+```bash
+export LLM_API_KEY="your_api_key"
+export BASE_URL="https://api.openai.com/v1"
+export EVAL_MODELS="gpt-4o-mini,deepseek-chat,qwen-plus"
+python runner/scripts/run_benchmark_experiment.py
 ```
 
 ---
@@ -126,8 +160,8 @@ python -m pytest runner/tests/test_runner_core.py -v   # Python runner tests (8 
 ## Roadmap
 
 - [x] `v0.2.0` — Open-source hygiene gate, JSONL/CSV/YAML dataset IO, declarative assertion engine, MIT license, CI workflow, Docker Compose.
-- [x] `v0.3.0-alpha` — `OpenAiApiAdapter` dual-channel support and Dify / Open WebUI YAML presets.
-- [ ] `v0.3.0` — Real multi-model benchmark run & published GitHub Pages interactive offline report demo.
+- [x] `v0.3.0` — Fixed headless `openai_api` trace preservation & `answer_sec` latency conversion, zero-DB CLI (`runner eval`), GitHub Pages `[Demo Sample]` reports & preview screenshots, CI CLI smoke test & Docker build check, `CHANGELOG.md`.
+- [ ] `v0.3.1` — Publish real multi-model benchmark & Golden-Set Cohen's Kappa numbers.
 - [ ] `v0.4.0` — Full English UI i18n and additional community Web Agent adapters.
 
 ---

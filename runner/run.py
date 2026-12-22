@@ -20,6 +20,7 @@ from adapters import AdapterConfig, create_adapter  # noqa: E402
 from core.db import open_db  # noqa: E402
 from core.executor import execute_batch  # noqa: E402
 from core.judge import judge_batch_db  # noqa: E402
+from core.quick_eval import run_quick_eval  # noqa: E402
 
 
 def _parse_seqs(raw: str) -> list[int]:
@@ -58,6 +59,16 @@ def main() -> int:
     p_judge.add_argument("--db", required=True)
     p_judge.add_argument("--json", action="store_true")
 
+    p_eval = sub.add_parser("eval", help="Zero-database CLI evaluation (mock / openai_api / generic_web)")
+    p_eval.add_argument("--dataset", required=True)
+    p_eval.add_argument("--adapter", default="mock")
+    p_eval.add_argument("--base-url", default="")
+    p_eval.add_argument("--model", default="")
+    p_eval.add_argument("--title", default="Agent Eval Studio · Offline Evaluation Report")
+    p_eval.add_argument("--out-html", default="")
+    p_eval.add_argument("--out-json", default="")
+    p_eval.add_argument("--fail-on-error", action="store_true")
+
     for cmd in ("telemetry", "write-preflight", "write-restore"):
         p = sub.add_parser(cmd)
         p.add_argument("--target", default="")
@@ -89,6 +100,21 @@ def main() -> int:
         finally:
             conn.close()
         print(json.dumps({"batch_id": args.batch, "judged": judged}, ensure_ascii=False))
+        return 0
+
+    if args.command == "eval":
+        summary = run_quick_eval(
+            dataset_path=args.dataset,
+            adapter_key=args.adapter,
+            base_url=args.base_url,
+            model=args.model,
+            title=args.title,
+            out_html=args.out_html or None,
+            out_json=args.out_json or None,
+        )
+        print(json.dumps(summary, ensure_ascii=False))
+        if args.fail_on_error and summary["failed"] > 0:
+            return 1
         return 0
 
     # State readback / preflight / restore commands routed via SiteAdapter

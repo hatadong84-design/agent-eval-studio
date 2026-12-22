@@ -2,7 +2,16 @@
 
 **黑盒 Web AI Agent 全链路评测、黄金集统计校准与多模型横评平台**
 
-[English](./README.md) · [简体中文](./README_CN.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md) · [MIT 协议](./LICENSE)
+[![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.3.0-green.svg)](./CHANGELOG.md)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
+
+[English](./README.md) · [简体中文](./README_CN.md) · [在线报告演示 (Sample)](https://hatadong84-design.github.io/agent-eval-studio/) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
+
+![Agent Eval Studio 离线交互报告预览](./docs/assets/eval-report.png)
+
+> **在线交互体验（`[Demo Sample]`）**：点击打开零外链 [单批离线交互报告](./docs/demo-report.html) 或 [多模型横评样板矩阵](./docs/benchmark-demo.html)（基于可复现 `mock` 演示数据集生成，不虚构真实模型跑分）。
 
 ---
 
@@ -59,9 +68,21 @@ flowchart LR
 
 ---
 
-## 3 分钟快速上手
+## 快速上手
 
-### 方式一：Docker Compose 一键启动（推荐）
+### 方式零：10 秒零数据库 CLI 体验（无需 PostgreSQL / Node / Chromium）
+
+```bash
+pip install -r runner/requirements.txt
+python runner/run.py eval \
+  --dataset datasets/demo-agent.jsonl \
+  --adapter mock \
+  --out-html reports/demo-report.html \
+  --out-json reports/eval-summary.json \
+  --fail-on-error
+```
+
+### 方式一：Docker Compose 一键启动完整控制台（推荐）
 
 ```bash
 cp .env.example .env
@@ -117,8 +138,21 @@ export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
 ```bash
 npm run check:hygiene                                  # 开源脱敏与敏感链接门禁
 npm run type:check                                     # 前后端 TypeScript 类型检查
-npm test                                               # Node 单元测试（83 条）
-python -m pytest runner/tests/test_runner_core.py -v   # Python Runner 测试（8 条）
+npm test                                               # Node 单元测试（84 条）
+python -m pytest runner/tests/test_runner_core.py -v   # Python Runner 测试（11 条）
+```
+
+---
+
+## 一键真模型横评实验
+
+准备好低成本 LLM API Key 后，即可用真实模型数据替换 `[Demo Sample]` 样板报告：
+
+```bash
+export LLM_API_KEY="your_api_key"
+export BASE_URL="https://api.openai.com/v1"
+export EVAL_MODELS="gpt-4o-mini,deepseek-chat,qwen-plus"
+python runner/scripts/run_benchmark_experiment.py
 ```
 
 ---
@@ -126,8 +160,8 @@ python -m pytest runner/tests/test_runner_core.py -v   # Python Runner 测试（
 ## 路线图
 
 - [x] `v0.2.0` — 脱敏门禁加固、JSONL/CSV/YAML 用例集导入导出、声明式断言引擎、MIT 协议、CI 与 Docker Compose。
-- [x] `v0.3.0-alpha` — 新增 `OpenAiApiAdapter` 双通道与 Dify / Open WebUI YAML 预设模板。
-- [ ] `v0.3.0` — 实跑 2~3 个真实模型基准实验（沉淀 Kappa / FPR / FNR / 成本降幅）并发布 GitHub Pages 在线交互报告页。
+- [x] `v0.3.0` — 修复无头 `openai_api` Trace 保留与 `answer_sec` 耗时换算断点、新增零数据库 CLI（`runner eval`）、上线 GitHub Pages `[Demo Sample]` 演示报告与高清预览图、CI 补齐 CLI smoke test 与 Docker build 检查、`CHANGELOG.md`。
+- [ ] `v0.3.1` — 补充真实多模型横评与 Golden 黄金集 Cohen's Kappa 实测数据。
 - [ ] `v0.4.0` — 完善前端英文 i18n 与更多社区 Web Agent 适配器。
 
 ---

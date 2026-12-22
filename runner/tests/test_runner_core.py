@@ -356,3 +356,137 @@ def test_bundled_web_adapter_presets_are_valid_yaml() -> None:
         assert profile["sse"]["url_pattern"]
 
 
+def test_judge_batch_db_converts_answer_sec_to_ms() -> None:
+    from core.db import open_db
+    from core.judge import judge_batch_db
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = str(Path(tmp) / "test.db")
+        conn = open_db(db_path)
+        conn.execute(
+            """
+            INSERT INTO cases (seq, content, fact_spec)
+            VALUES (1, '延迟上限测试', ?)
+            """,
+            (json.dumps({"assertions": [{"type": "max_latency_ms", "value": 2000}]}),),
+        )
+        conn.execute(
+            """
+            INSERT INTO runs (batch_id, seq, status, answer, answer_sec, metrics_json)
+            VALUES ('b1', 1, 'completed', '回复完成，在线节点 10 个', 4.5, '{}')
+            """
+        )
+        conn.commit()
+        judged = judge_batch_db(conn, "b1")
+        assert judged == 1
+        row = conn.execute("SELECT * FROM judgments WHERE seq = 1").fetchone()
+        conn.close()
+        assert row is not None
+        assert row["auto_verdict"] == "fail"
+        assert "4500ms" in row["auto_reason"]
+
+
+def test_executor_headless_openai_api_preserves_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from adapters.openai_api import OpenAiApiAdapter
+    from core.db import open_db
+    from core.executor import execute_batch
+
+    def fake_invoke(self, prompt: str):
+        return {
+            "answer": "当前在线 42 个节点。",
+            "modelId": "stub-model",
+            "trace": {
+                "version": 1,
+                "evidence": "trace",
+                "modelId": "stub-model",
+                "toolCalls": [{"callId": "c1", "name": "query_nodes", "status": "ok"}],
+                "retrievalQueries": [],
+                "retrievalContexts": [],
+            },
+        }
+
+    monkeypatch.setattr(OpenAiApiAdapter, "invoke_chat_completions", fake_invoke)
+    monkeypatch.setenv("TEST_SITE_KEY", "openai_api")
+    monkeypatch.setenv("BASE_URL", "https://api.example.invalid/v1")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = str(Path(tmp) / "batch.db")
+        shots_dir = str(Path(tmp) / "shots")
+        conn = open_db(db_path)
+        conn.execute(
+            """
+            INSERT INTO cases (seq, content, fact_spec)
+            VALUES (1, '查询在线节点', ?)
+            """,
+            (json.dumps({"assertions": [{"type": "min_tool_calls", "value": 1}]}),),
+        )
+        conn.commit()
+        conn.close()
+
+        summary = execute_batch(
+            batch_id="headless-b1",
+            db_path=db_path,
+            shots_dir=shots_dir,
+            limit=10,
+            timeout_sec=30,
+        )
+        assert summary["completed"] == 1
+        assert summary["failed"] == 0
+
+        conn = open_db(db_path)
+        run = conn.execute("SELECT * FROM runs WHERE batch_id = 'headless-b1'").fetchone()
+        j = conn.execute("SELECT * FROM judgments WHERE seq = 1").fetchone()
+        conn.close()
+        metrics = json.loads(run["metrics_json"])
+        assert metrics["trace"]["toolCalls"][0]["name"] == "query_nodes"
+        assert j["auto_verdict"] == "pass"
+
+
+def test_quick_eval_cli_mock_generates_html_and_json() -> None:
+    import subprocess
+
+    repo_root = RUNNER_DIR.parent
+    dataset_path = repo_root / "datasets" / "demo-agent.jsonl"
+    with tempfile.TemporaryDirectory() as tmp:
+        out_html = Path(tmp) / "demo-report.html"
+        out_json = Path(tmp) / "eval-summary.json"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(RUNNER_DIR / "run.py"),
+                "eval",
+                "--dataset",
+                str(dataset_path),
+                "--adapter",
+                "mock",
+                "--out-html",
+                str(out_html),
+                "--out-json",
+                str(out_json),
+                "--fail-on-error",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+        assert out_json.is_file()
+        assert out_html.is_file()
+
+        summary = json.loads(out_json.read_text(encoding="utf-8"))
+        assert summary["total"] == 8
+        assert summary["failed"] == 0
+        assert summary["demoSample"] is True
+        assert "wilson95" in summary
+        assert len(summary["results"]) == 8
+
+        html_text = out_html.read_text(encoding="utf-8")
+        assert "Demo Sample" in html_text
+        assert "https://cdn." not in html_text
+        assert "<script src=" not in html_text
+        assert "<link rel=\"stylesheet\" href=\"http" not in html_text
+
+
+
+

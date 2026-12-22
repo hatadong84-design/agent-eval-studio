@@ -49,3 +49,38 @@ jobs:
 
       - name: Run pytest
         run: pytest runner/tests/test_runner_core.py -v
+
+  cli-smoke-test:
+    name: Zero-DB CLI Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: pip install -r runner/requirements.txt
+
+      - name: Run runner eval mock smoke test
+        run: |
+          python runner/run.py eval \
+            --dataset datasets/demo-agent.jsonl \
+            --adapter mock \
+            --out-html /tmp/demo-report.html \
+            --out-json /tmp/eval-summary.json \
+            --fail-on-error
+          test -s /tmp/demo-report.html
+          test -s /tmp/eval-summary.json
+
+  docker-build:
+    name: Docker Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t agent-eval-studio:ci .
+

@@ -730,22 +730,25 @@ export class TestBenchPythonService {
       resolveChromeExecutable();
     const baseUrl =
       process.env.BASE_URL ?? 'http://localhost:3000/demo-agent';
+    const siteKey = (process.env.TEST_SITE_KEY ?? 'default').trim();
     const isBuiltInDemo = /\/demo-agent(?:$|[/?#])/i.test(baseUrl);
+    const needsBrowserLogin = requireLogin && siteKey !== 'openai_api';
     const loginUser =
       process.env.LOGIN_USER?.trim() || (isBuiltInDemo ? 'demo' : '');
     const loginPass =
       process.env.LOGIN_PASS?.trim() || (isBuiltInDemo ? 'demo123' : '');
-    if (requireLogin && (!loginUser || !loginPass)) {
+    if (needsBrowserLogin && (!loginUser || !loginPass)) {
       throw new Error('缺少 LOGIN_USER / LOGIN_PASS，无法登录被测站点');
     }
     const pythonPath = [PROBE_PYLIBS_DIR, runtime.root, process.env.PYTHONPATH ?? '']
       .filter((item) => item.length > 0)
       .join(delimiter);
+    const downloadHost = process.env.PLAYWRIGHT_DOWNLOAD_HOST?.trim();
     return {
       ...process.env,
       ...runtimePatch,
       APP_ENV: process.env.APP_ENV ?? 'test',
-      TEST_SITE_KEY: process.env.TEST_SITE_KEY ?? 'default',
+      TEST_SITE_KEY: siteKey || 'default',
       BASE_URL: baseUrl,
       LOGIN_USER: loginUser,
       LOGIN_PASS: loginPass,
@@ -768,9 +771,23 @@ export class TestBenchPythonService {
         process.env.PLAYWRIGHT_BROWSERS_PATH ??
         runtimePatch.PLAYWRIGHT_BROWSERS_PATH ??
         this.browserRuntime.browsersPath,
-      PLAYWRIGHT_DOWNLOAD_HOST:
-        process.env.PLAYWRIGHT_DOWNLOAD_HOST ??
-        'https://cdn.npmmirror.com/binaries/playwright',
+      ...(downloadHost ? { PLAYWRIGHT_DOWNLOAD_HOST: downloadHost } : {}),
+      ...(process.env.EVAL_RULES_CONFIG
+        ? { EVAL_RULES_CONFIG: process.env.EVAL_RULES_CONFIG }
+        : {}),
+      ...(process.env.GENERIC_WEB_ADAPTER_CONFIG
+        ? { GENERIC_WEB_ADAPTER_CONFIG: process.env.GENERIC_WEB_ADAPTER_CONFIG }
+        : {}),
+      ...(process.env.LLM_BASE_URL
+        ? { LLM_BASE_URL: process.env.LLM_BASE_URL }
+        : {}),
+      ...(process.env.LLM_API_KEY
+        ? { LLM_API_KEY: process.env.LLM_API_KEY }
+        : {}),
+      ...(process.env.LLM_MODEL ? { LLM_MODEL: process.env.LLM_MODEL } : {}),
+      ...(process.env.LLM_TIMEOUT_MS
+        ? { LLM_TIMEOUT_MS: process.env.LLM_TIMEOUT_MS }
+        : {}),
       PYTHONUTF8: process.env.PYTHONUTF8 || '1',
       PYTHONIOENCODING: process.env.PYTHONIOENCODING || 'utf-8',
       PYTHONPATH: pythonPath,

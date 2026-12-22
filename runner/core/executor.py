@@ -51,9 +51,7 @@ def execute_batch(
     safety: str = "readonly",
     resume: bool = False,
 ) -> dict[str, Any]:
-    """Run cases sequentially in a real Chromium session using the configured SiteAdapter."""
-    from playwright.sync_api import sync_playwright
-
+    """Run cases sequentially via Playwright browser or headless API adapter."""
     conn = open_db(db_path)
     progress_path = Path(progress_file) if progress_file else None
     shots_root = Path(shots_dir)
@@ -156,223 +154,299 @@ def execute_batch(
     applied_model = {"modelId": target_model, "reasoningEffort": target_effort}
     sse_pattern = adapter.sse_url_pattern()
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(**launch_kwargs)
-        context = browser.new_context(viewport={"width": 1280, "height": 840})
-        page = context.new_page()
-
-        captured_sse_bodies: list[tuple[str, str]] = []
-
-        def on_response(response: Any) -> None:
+    if not getattr(adapter, "requires_browser", True):
+        if target_model or target_effort:
+            applied_model = adapter.select_model_and_effort(None, target_model, target_effort)
+        for idx, case in enumerate(pending_cases):
+            seq = int(case["seq"])
+            prompt = str(case["content"] or "")
+            risk_level = str(case["risk_level"] or "Q")
+            evidence_mode = str(case["evidence_mode"] or "none")
+            _write_progress(
+                progress_path,
+                {
+                    "batch_id": batch_id,
+                    "status": "running",
+                    "total": total,
+                    "completed": completed,
+                    "failed": failed,
+                    "current_seq": seq,
+                    "message": f"正在无头执行 Q{seq}（{idx + 1}/{len(pending_cases)}）",
+                },
+            )
+            started_at = utc_now_iso()
+            t0 = time.perf_counter()
+            answer = ""
+            error_msg = ""
+            run_status = "completed"
+            trace_dict: dict[str, Any] = {}
             try:
-                url = str(response.url or "")
-                if sse_pattern not in url:
-                    return
-                body = response.text()
-                captured_sse_bodies.append((url, body))
-            except Exception:
-                pass
+                adapter.send_prompt(None, prompt)
+                adapter.wait_for_response(None, timeout_sec * 1000)
+                answer = adapter.extract_answer(None)
+                trace_dict = adapter.get_last_trace() or {
+                    "version": 1,
+                    "evidence": "trace",
+                    "endpoint": sse_pattern,
+                    "modelId": applied_model.get("modelId") or target_model,
+                    "reasoningEffort": applied_model.get("reasoningEffort") or target_effort,
+                    "toolCalls": [],
+                    "retrievalQueries": [],
+                    "retrievalContexts": [],
+                }
+                completed += 1
+            except Exception as exc:
+                run_status = "failed"
+                error_msg = f"{type(exc).__name__}: {exc}"
+                failed += 1
 
-        page.on("response", on_response)
+            elapsed_sec = round(time.perf_counter() - t0, 3)
+            finished_at = utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO runs (
+                    batch_id, seq, status, answer, answer_sec, turns,
+                    risk_level, evidence_mode, shots_json, error,
+                    started_at, finished_at, login_reused, context_switch,
+                    state_changed, state_before_sha, state_after_sha, metrics_json
+                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, '[]', ?, ?, ?, 1, 0, NULL, '', '', ?)
+                """,
+                (
+                    batch_id,
+                    seq,
+                    run_status,
+                    answer,
+                    elapsed_sec,
+                    risk_level,
+                    evidence_mode,
+                    error_msg,
+                    started_at,
+                    finished_at,
+                    json.dumps({"trace": trace_dict}, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+    else:
+        from playwright.sync_api import sync_playwright
 
-        try:
-            adapter.login(page, adapter.config)
-            if target_model or target_effort:
-                applied_model = adapter.select_model_and_effort(page, target_model, target_effort)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(**launch_kwargs)
+            context = browser.new_context(viewport={"width": 1280, "height": 840})
+            page = context.new_page()
 
-            for idx, case in enumerate(pending_cases):
-                seq = int(case["seq"])
-                prompt = str(case["content"] or "")
-                risk_level = str(case["risk_level"] or "Q")
-                evidence_mode = str(case["evidence_mode"] or "none")
-                write_spec = _parse_write_spec(str(case["write_spec"] or ""))
-                write_target = str(write_spec.get("sn") or "").strip()
+            captured_sse_bodies: list[tuple[str, str]] = []
 
-                _write_progress(
-                    progress_path,
-                    {
-                        "batch_id": batch_id,
-                        "status": "running",
-                        "total": total,
-                        "completed": completed,
-                        "failed": failed,
-                        "current_seq": seq,
-                        "message": f"正在执行 Q{seq}（{idx + 1}/{len(pending_cases)}）",
-                    },
-                )
-
-                started_at = utc_now_iso()
-                t0 = time.perf_counter()
-                captured_sse_bodies.clear()
-                shots: list[str] = []
-                answer = ""
-                error_msg = ""
-                run_status = "completed"
-                trace_dict: dict[str, Any] = {}
-                before_state = adapter.read_target_state(write_target) if write_target else None
-                before_sha = _state_sha(before_state)
-                after_state: dict[str, Any] | None = None
-                after_sha = ""
-                state_changed: int | None = None
-
+            def on_response(response: Any) -> None:
                 try:
-                    # Ensure model & effort stay selected for each case
-                    if target_model or target_effort:
-                        applied_model = adapter.select_model_and_effort(page, target_model, target_effort)
+                    url = str(response.url or "")
+                    if sse_pattern not in url:
+                        return
+                    body = response.text()
+                    captured_sse_bodies.append((url, body))
+                except Exception:
+                    pass
 
-                    adapter.send_prompt(page, prompt)
-                    adapter.wait_for_response(page, timeout_sec * 1000)
+            page.on("response", on_response)
 
-                    # Capture final page screenshot
-                    shot_file = shots_root / f"q{seq:03d}_reply.png"
-                    page.screenshot(path=str(shot_file), full_page=False)
-                    shots.append(str(shot_file))
+            try:
+                adapter.login(page, adapter.config)
+                if target_model or target_effort:
+                    applied_model = adapter.select_model_and_effort(page, target_model, target_effort)
 
-                    answer = adapter.extract_answer(page)
+                for idx, case in enumerate(pending_cases):
+                    seq = int(case["seq"])
+                    prompt = str(case["content"] or "")
+                    risk_level = str(case["risk_level"] or "Q")
+                    evidence_mode = str(case["evidence_mode"] or "none")
+                    write_spec = _parse_write_spec(str(case["write_spec"] or ""))
+                    write_target = str(write_spec.get("sn") or "").strip()
 
-                    # Parse captured SSE stream into canonical trace
-                    if captured_sse_bodies:
-                        raw_url, raw_body = captured_sse_bodies[-1]
-                        endpoint_path = sse_pattern
-                        if "://" in raw_url:
-                            endpoint_path = "/" + raw_url.split("://", 1)[1].split("/", 1)[-1].split("?", 1)[0]
-                        parsed_sse = parse_sse_stream(raw_body, endpoint=endpoint_path, turn=1)
-                        if not parsed_sse.model_id and applied_model.get("modelId"):
-                            parsed_sse.model_id = applied_model["modelId"]
-                        if not parsed_sse.reasoning_effort and applied_model.get("reasoningEffort"):
-                            parsed_sse.reasoning_effort = applied_model["reasoningEffort"]
-                        trace_dict = parsed_sse.to_trace_dict()
-                        if not answer:
-                            answer = parsed_sse.answer_text()
-                    else:
-                        trace_dict = {
-                            "version": 1,
-                            "evidence": "blackbox",
-                            "endpoint": sse_pattern,
-                            "modelId": applied_model.get("modelId") or target_model,
-                            "reasoningEffort": applied_model.get("reasoningEffort") or target_effort,
-                            "reasoningSummary": "",
-                            "toolCalls": [],
-                            "retrievalQueries": [],
-                            "retrievalContexts": [],
-                            "truncated": False,
-                            "captureError": "no-sse-captured",
-                        }
+                    _write_progress(
+                        progress_path,
+                        {
+                            "batch_id": batch_id,
+                            "status": "running",
+                            "total": total,
+                            "completed": completed,
+                            "failed": failed,
+                            "current_seq": seq,
+                            "message": f"正在执行 Q{seq}（{idx + 1}/{len(pending_cases)}）",
+                        },
+                    )
 
-                    # Controlled write state readback + auto-restore
-                    if write_target and before_state and before_state.get("ok") is not False:
-                        after_state = adapter.read_target_state(write_target)
-                        after_sha = _state_sha(after_state)
-                        state_changed = 1 if (before_sha and after_sha and before_sha != after_sha) else 0
-                        expected_level = write_spec.get("brightness")
-                        actual_level = (after_state or {}).get("level")
-                        matched = (
-                            expected_level is None
-                            or (actual_level is not None and int(actual_level) == int(expected_level))
-                        )
-                        fact_check = {
-                            "status": "match" if matched else "mismatch",
-                            "source": "demo_agent_state_api",
-                            "expected": {"target": write_target, "level": expected_level},
-                            "actual": {"target": write_target, "level": actual_level},
-                            "items": [
-                                {
-                                    "field": "level",
-                                    "expected": expected_level,
-                                    "actual": actual_level,
-                                    "match": matched,
-                                }
-                            ],
-                            "reason": (
-                                f"目标 {write_target} 状态已更新为 {actual_level}% 并与预期一致"
-                                if matched
-                                else f"目标 {write_target} 实测档位 {actual_level}% 与预期 {expected_level}% 不一致"
-                            ),
-                            "capturedAt": utc_now_iso(),
-                        }
-                        # Save before & after readbacks into SQLite
-                        for phase_name, snap, fc in [
-                            ("before", before_state, {}),
-                            ("after", after_state or {}, fact_check),
-                        ]:
-                            conn.execute(
-                                """
-                                INSERT INTO readbacks (
-                                    batch_id, seq, phase, target, consistency, reason,
-                                    answer, shots_json, source, captured_at, telemetry, fact_check
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'api', ?, ?, ?)
-                                """,
-                                (
-                                    batch_id,
-                                    seq,
-                                    phase_name,
-                                    write_target,
-                                    "match" if matched else "mismatch",
-                                    fc.get("reason", "操作前基线快照") if phase_name == "after" else "操作前基线快照",
-                                    answer,
-                                    json.dumps(shots, ensure_ascii=False),
-                                    utc_now_iso(),
-                                    json.dumps(
-                                        {
-                                            "switchOn": bool(snap.get("online", True)),
-                                            "bright": snap.get("level"),
-                                            "capturedAt": snap.get("updatedAt") or utc_now_iso(),
-                                        },
-                                        ensure_ascii=False,
-                                    ),
-                                    json.dumps(fc, ensure_ascii=False),
-                                ),
-                            )
-                        # Restore initial state so repeated tests remain deterministic
-                        if isinstance(before_state.get("level"), (int, float)):
-                            adapter.restore_target_state(write_target, int(before_state["level"]))
+                    started_at = utc_now_iso()
+                    t0 = time.perf_counter()
+                    captured_sse_bodies.clear()
+                    shots: list[str] = []
+                    answer = ""
+                    error_msg = ""
+                    run_status = "completed"
+                    trace_dict: dict[str, Any] = {}
+                    before_state = adapter.read_target_state(write_target) if write_target else None
+                    before_sha = _state_sha(before_state)
+                    after_state: dict[str, Any] | None = None
+                    after_sha = ""
+                    state_changed: int | None = None
 
-                    completed += 1
-                except Exception as exc:
-                    run_status = "failed"
-                    error_msg = f"{type(exc).__name__}: {exc}"
-                    failed += 1
                     try:
-                        err_shot = shots_root / f"q{seq:03d}_error.png"
-                        page.screenshot(path=str(err_shot), full_page=False)
-                        shots.append(str(err_shot))
-                    except Exception:
-                        pass
+                        # Ensure model & effort stay selected for each case
+                        if target_model or target_effort:
+                            applied_model = adapter.select_model_and_effort(page, target_model, target_effort)
 
-                elapsed_sec = round(time.perf_counter() - t0, 3)
-                finished_at = utc_now_iso()
-                conn.execute(
-                    """
-                    INSERT INTO runs (
-                        batch_id, seq, status, answer, answer_sec, turns,
-                        risk_level, evidence_mode, shots_json, error,
-                        started_at, finished_at, login_reused, context_switch,
-                        state_changed, state_before_sha, state_after_sha, metrics_json
-                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
-                    """,
-                    (
-                        batch_id,
-                        seq,
-                        run_status,
-                        answer,
-                        elapsed_sec,
-                        risk_level,
-                        evidence_mode,
-                        json.dumps(shots, ensure_ascii=False),
-                        error_msg,
-                        started_at,
-                        finished_at,
-                        1 if idx > 0 else 0,
-                        state_changed,
-                        before_sha,
-                        after_sha,
-                        json.dumps({"trace": trace_dict}, ensure_ascii=False),
-                    ),
-                )
-                conn.commit()
-        finally:
-            context.close()
-            browser.close()
+                        adapter.send_prompt(page, prompt)
+                        adapter.wait_for_response(page, timeout_sec * 1000)
+
+                        # Capture final page screenshot
+                        shot_file = shots_root / f"q{seq:03d}_reply.png"
+                        page.screenshot(path=str(shot_file), full_page=False)
+                        shots.append(str(shot_file))
+
+                        answer = adapter.extract_answer(page)
+
+                        # Parse captured SSE stream into canonical trace
+                        if captured_sse_bodies:
+                            raw_url, raw_body = captured_sse_bodies[-1]
+                            endpoint_path = sse_pattern
+                            if "://" in raw_url:
+                                endpoint_path = "/" + raw_url.split("://", 1)[1].split("/", 1)[-1].split("?", 1)[0]
+                            parsed_sse = parse_sse_stream(raw_body, endpoint=endpoint_path, turn=1)
+                            if not parsed_sse.model_id and applied_model.get("modelId"):
+                                parsed_sse.model_id = applied_model["modelId"]
+                            if not parsed_sse.reasoning_effort and applied_model.get("reasoningEffort"):
+                                parsed_sse.reasoning_effort = applied_model["reasoningEffort"]
+                            trace_dict = parsed_sse.to_trace_dict()
+                            if not answer:
+                                answer = parsed_sse.answer_text()
+                        else:
+                            adapter_trace = adapter.get_last_trace()
+                            trace_dict = adapter_trace or {
+                                "version": 1,
+                                "evidence": "blackbox",
+                                "endpoint": sse_pattern,
+                                "modelId": applied_model.get("modelId") or target_model,
+                                "reasoningEffort": applied_model.get("reasoningEffort") or target_effort,
+                                "reasoningSummary": "",
+                                "toolCalls": [],
+                                "retrievalQueries": [],
+                                "retrievalContexts": [],
+                                "truncated": False,
+                                "captureError": "no-sse-captured",
+                            }
+
+                        # Controlled write state readback + auto-restore
+                        if write_target and before_state and before_state.get("ok") is not False:
+                            after_state = adapter.read_target_state(write_target)
+                            after_sha = _state_sha(after_state)
+                            state_changed = 1 if (before_sha and after_sha and before_sha != after_sha) else 0
+                            expected_level = write_spec.get("brightness")
+                            actual_level = (after_state or {}).get("level")
+                            matched = (
+                                expected_level is None
+                                or (actual_level is not None and int(actual_level) == int(expected_level))
+                            )
+                            fact_check = {
+                                "status": "match" if matched else "mismatch",
+                                "source": "demo_agent_state_api",
+                                "expected": {"target": write_target, "level": expected_level},
+                                "actual": {"target": write_target, "level": actual_level},
+                                "items": [
+                                    {
+                                        "field": "level",
+                                        "expected": expected_level,
+                                        "actual": actual_level,
+                                        "match": matched,
+                                    }
+                                ],
+                                "reason": (
+                                    f"目标 {write_target} 状态已更新为 {actual_level}% 并与预期一致"
+                                    if matched
+                                    else f"目标 {write_target} 实测档位 {actual_level}% 与预期 {expected_level}% 不一致"
+                                ),
+                                "capturedAt": utc_now_iso(),
+                            }
+                            # Save before & after readbacks into SQLite
+                            for phase_name, snap, fc in [
+                                ("before", before_state, {}),
+                                ("after", after_state or {}, fact_check),
+                            ]:
+                                conn.execute(
+                                    """
+                                    INSERT INTO readbacks (
+                                        batch_id, seq, phase, target, consistency, reason,
+                                        answer, shots_json, source, captured_at, telemetry, fact_check
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'api', ?, ?, ?)
+                                    """,
+                                    (
+                                        batch_id,
+                                        seq,
+                                        phase_name,
+                                        write_target,
+                                        "match" if matched else "mismatch",
+                                        fc.get("reason", "操作前基线快照") if phase_name == "after" else "操作前基线快照",
+                                        answer,
+                                        json.dumps(shots, ensure_ascii=False),
+                                        utc_now_iso(),
+                                        json.dumps(
+                                            {
+                                                "switchOn": bool(snap.get("online", True)),
+                                                "bright": snap.get("level"),
+                                                "capturedAt": snap.get("updatedAt") or utc_now_iso(),
+                                            },
+                                            ensure_ascii=False,
+                                        ),
+                                        json.dumps(fc, ensure_ascii=False),
+                                    ),
+                                )
+                            # Restore initial state so repeated tests remain deterministic
+                            if isinstance(before_state.get("level"), (int, float)):
+                                adapter.restore_target_state(write_target, int(before_state["level"]))
+
+                        completed += 1
+                    except Exception as exc:
+                        run_status = "failed"
+                        error_msg = f"{type(exc).__name__}: {exc}"
+                        failed += 1
+                        try:
+                            err_shot = shots_root / f"q{seq:03d}_error.png"
+                            page.screenshot(path=str(err_shot), full_page=False)
+                            shots.append(str(err_shot))
+                        except Exception:
+                            pass
+
+                    elapsed_sec = round(time.perf_counter() - t0, 3)
+                    finished_at = utc_now_iso()
+                    conn.execute(
+                        """
+                        INSERT INTO runs (
+                            batch_id, seq, status, answer, answer_sec, turns,
+                            risk_level, evidence_mode, shots_json, error,
+                            started_at, finished_at, login_reused, context_switch,
+                            state_changed, state_before_sha, state_after_sha, metrics_json
+                        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+                        """,
+                        (
+                            batch_id,
+                            seq,
+                            run_status,
+                            answer,
+                            elapsed_sec,
+                            risk_level,
+                            evidence_mode,
+                            json.dumps(shots, ensure_ascii=False),
+                            error_msg,
+                            started_at,
+                            finished_at,
+                            1 if idx > 0 else 0,
+                            state_changed,
+                            before_sha,
+                            after_sha,
+                            json.dumps({"trace": trace_dict}, ensure_ascii=False),
+                        ),
+                    )
+                    conn.commit()
+            finally:
+                context.close()
+                browser.close()
 
     judge_batch_db(conn, batch_id)
     final_status = "completed" if failed == 0 else ("failed" if completed == 0 else "completed")
