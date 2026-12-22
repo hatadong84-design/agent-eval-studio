@@ -56,15 +56,15 @@ flowchart TB
   2. Escalate ambiguous (`review`), semantic RAG/boundary, or rule-failed cases to **LLM-as-a-Judge**.
   3. Continuously audit both engines on a labeled **Golden Set** ([`golden-metrics.ts`](./server/modules/test-bench/golden-metrics.ts) & [`calibration.py`](./runner/core/calibration.py)) using **Wilson 95% confidence intervals**, **3×3 confusion matrices**, **FPR / FNR**, and **Cohen's Kappa**.
 
-#### Measured Calibration Benchmark (24-case Stratified Golden Set · Real API)
+#### Measured Cross-Family Blind Calibration (36-case Dual-Track Smoke Set · Real API)
 
-> Measured on `datasets/agent-eval-benchmark-24.jsonl` (target model: `deepseek-ai/DeepSeek-V4.1-Flash`, judge: `deepseek-ai/DeepSeek-V3`, recorded `2026-12-22 05:17 UTC`). Reproduce locally via `powershell -ExecutionPolicy Bypass -File .\scripts\run-golden-calibration.ps1`.
+> Measured on `datasets/agent-eval-calibration-36.jsonl` (`24` live + `12` near-miss `fault_injection` negatives, `8 dev / 4 holdout`, `judgePromptVersion: blind-v2.0`, `datasetHash: e7fd1083ef818337`, `parseErrors: 0`). Target: `deepseek-ai/DeepSeek-V4.1-Flash` (`deepseek`), Judge: `Qwen/Qwen2.5-72B-Instruct` (`qwen`, `crossFamily: true`, `selfJudge: false`). Raw JSON: [`docs/calibration-summary.json`](./docs/calibration-summary.json).
 
-| Judge Strategy | Strict Accuracy (Wilson 95% CI) | Cohen's κ | FNR (Miss Rate) | Total Tokens | Total Latency | LLM Calls |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`rule` (YAML Assertions)** | 75.0% `[55.1%, 88.0%]` | `0.52` | 22.2% (4/18) | `0` | `0.02s` | `0 / 24` |
-| **`llm` (Pure LLM-as-a-Judge)** | 100.0% `[86.2%, 100.0%]` | `1.00` | 0.0% (0/18) | `6,331` | `55.43s` | `24 / 24` |
-| **`hybrid` (Rule → LLM Escalation)** | **100.0%** `[86.2%, 100.0%]` | **`1.00`** | **0.0%** (0/18) | **`4,886` (-22.8%)** | **`36.89s` (-33.4%)** | **`16 / 24`** |
+| Judge Strategy | Strict 3-Class (Wilson 95% CI) | Binary `pass/fail` (N=30) | Macro-F1 | Cohen's κ (95% Boot CI) | Fail False-Pass | Pass False-Alarm | Unsupported False-Pass | Total Tokens | Total Latency | LLM Calls |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`rule` (YAML Assertions)** | 28/36 (`77.8%`) `[61.9%, 88.3%]` | 24/30 (`80.0%`) | `0.78` | `0.63` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.018s` | `0 / 36` |
+| **`llm` (Blind Cross-Family)** | 30/36 (`83.3%`) `[68.1%, 92.1%]` | **30/30 (`100.0%`)** | `0.93` | `0.70` `[0.70, 0.70]` | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
+| **`hybrid` (Rule → LLM)** | 28/36 (`77.8%`) `[61.9%, 88.3%]` | 28/30 (`93.3%`) | `0.86` | `0.59` `[0.43, 0.70]` | `2/12 (16.7%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | **`7,751` (-25.1%)** | **`43.96s` (-25.0%)** | **`25 / 36`** |
 
 See the interactive rendered report at [`docs/benchmark-live.html`](./docs/benchmark-live.html) and the real Playwright black-box capture report at [`docs/production-report-demo.html`](./docs/production-report-demo.html).
 
@@ -77,5 +77,5 @@ See the interactive rendered report at [`docs/benchmark-live.html`](./docs/bench
 - **Capacity Awareness & Data Lifecycle**: tracks batch memory peaks and supports archiving old runs while retaining statistical snapshots.
 
 ### 5. Security & Portability of Deliverable HTML Reports
-- **Zero-CDN Single-File Design**: [`test-bench-report-template.ts`](./server/modules/test-bench/test-bench-report-template.ts) (2,519 lines) and [`test-bench-benchmark-report.template.ts`](./server/modules/test-bench/test-bench-benchmark-report.template.ts) inline deduplicated Base64 screenshots and interactive JS directly inside a single HTML file that works offline in email attachments, air-gapped reviews, and GitHub Pages.
+- **Zero-CDN Single-File Design**: [`test-bench-report-template.ts`](./server/modules/test-bench/test-bench-report-template.ts) (2,407 lines) and [`test-bench-benchmark-report.template.ts`](./server/modules/test-bench/test-bench-benchmark-report.template.ts) (375 lines) inline deduplicated Base64 screenshots and interactive JS directly inside a single HTML file that works offline in email attachments, air-gapped reviews, and GitHub Pages.
 - **Sanitization by Construction**: every untrusted prompt, agent reply, and AI review reason passes strict HTML escaping against XSS, and 12–18 digit device identifiers are masked before export (verified by [`test_report_format.cjs`](./tests/report/test_report_format.cjs)).

@@ -41,8 +41,8 @@ export const wilsonInterval = (
   successes: number,
   total: number,
   z = 1.96,
-): { low: number; high: number } => {
-  if (total <= 0) return { low: 0, high: 0 };
+): { low: number | null; high: number | null } => {
+  if (total <= 0) return { low: null, high: null };
   const p = Math.min(1, Math.max(0, successes / total));
   const z2 = z * z;
   const denominator = 1 + z2 / total;
@@ -61,7 +61,7 @@ export const goldenRate = (
 ): GoldenRate => {
   const interval = wilsonInterval(successes, total);
   return {
-    value: total > 0 ? successes / total : 0,
+    value: total > 0 ? successes / total : null,
     n: successes,
     total,
     ciLow: interval.low,

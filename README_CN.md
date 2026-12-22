@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.4.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.5.0-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [在线交互体验台](https://hatadong84-design.github.io/agent-eval-studio/) · [架构与权衡](./ARCHITECTURE.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
@@ -12,19 +12,32 @@
 ![Agent Eval Studio 离线交互报告预览](./docs/assets/eval-report.png)
 
 > **零外链可点击实证报告**：
-> - [Playwright 实机黑盒采证报告（`production-report-demo.html`）](https://hatadong84-design.github.io/agent-eval-studio/production-report-demo.html) — 内嵌 **8 张真 Chromium 截图**、SSE Trace、Q4 写后回读与自动恢复闭环。
-> - [24 题三策略金标校准横评（`benchmark-live.html`）](https://hatadong84-design.github.io/agent-eval-studio/benchmark-live.html) — **Real API 实测**（`rule` vs `llm` vs `hybrid`）。
-> - [差异化交互工作台（`docs/index.html`）](https://hatadong84-design.github.io/agent-eval-studio/) — `vs Promptfoo / Langfuse / DeepEval` 核心对比。
+> - [Playwright 实机黑盒采证报告（`production-report-demo.html`）](https://hatadong84-design.github.io/agent-eval-studio/production-report-demo.html) — 内嵌 **8 张真 Chromium 截图**、SSE Trace、SQLite 回读证据与 `restoreStatus: confirmed` 恢复验证。
+> - [36 题跨家族盲评校准横评（`benchmark-live.html`）](https://hatadong84-design.github.io/agent-eval-studio/benchmark-live.html) — **Real API 盲评实测**（零金标泄漏，原始 JSON 已随仓发布于 [`docs/calibration-summary.json`](./docs/calibration-summary.json)）。
+> - [差异化 4 屏交互展示页（`docs/index.html`）](https://hatadong84-design.github.io/agent-eval-studio/) — 3 步活演示台 + 灯箱大图 + 浅深双主题同步。
 
-### 实测数据：Hybrid 混合裁判校准（Real API · 24 题分层金标集）
+### 实测数据：跨家族盲评 Smoke Calibration（Real API · 36 题双轨集）
 
-基于 `datasets/agent-eval-benchmark-24.jsonl` 实测（被测模型：`deepseek-ai/DeepSeek-V4.1-Flash`，裁判模型：`deepseek-ai/DeepSeek-V3`，时间：`2026-12-22 05:17 UTC`）。
+基于 `datasets/agent-eval-calibration-36.jsonl`（`24` 道 live + `12` 道 near-miss `fault_injection` 负样本，`8 dev / 4 holdout`，`datasetHash: e7fd1083ef818337`，`judgePromptVersion: blind-v2.0`，`parseErrors: 0`）。
+- **被测模型**：`<!-- CLAIM:target_model -->deepseek-ai/DeepSeek-V4.1-Flash<!-- /CLAIM:target_model -->`（`family: deepseek`，显式声明）
+- **裁判模型**：`<!-- CLAIM:judge_model -->Qwen/Qwen2.5-72B-Instruct<!-- /CLAIM:judge_model -->`（`family: qwen`，显式声明，`crossFamily: true`，`selfJudge: false`）
+- **样本规模**：`<!-- CLAIM:unique_cases -->36<!-- /CLAIM:unique_cases -->` 题（`18 pass` / `12 fail` / `6 unsupported`）
 
-| 判题策略 | 严格一致率（Wilson 95% CI） | Cohen's κ | 漏判率 FNR | 总 Token | 总耗时 | LLM 调用 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `rule`（YAML 规则快判） | 75.0% `[55.1%, 88.0%]` | `0.52` | 22.2% (4/18) | `0` | `0.02s` | `0 / 24` |
-| `llm`（纯大模型裁判） | 100.0% `[86.2%, 100.0%]` | `1.00` | 0.0% (0/18) | `6,331` | `55.43s` | `24 / 24` |
-| **`hybrid`（规则 → LLM 升级）** | **100.0%** `[86.2%, 100.0%]` | **`1.00`** | **0.0%** (0/18) | **`4,886` (-22.8%)** | **`36.89s` (-33.4%)** | **`16 / 24`** |
+| 判题策略 | 严格 3 分类（Wilson 95% CI） | 二分类 `pass/fail` (N=30) | Macro-F1 | Cohen's κ (95% Boot CI) | Fail 误放率 | Pass 误杀率 | Unsupported 越权放行 | 总 Token | 总耗时 | LLM 调用 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `rule`（YAML 规则快判） | `<!-- CLAIM:rule_acc -->28/36 (77.8%)<!-- /CLAIM:rule_acc -->` `[61.9%, 88.3%]` | `24/30 (80.0%)` | `0.78` | `<!-- CLAIM:rule_kappa -->0.63<!-- /CLAIM:rule_kappa -->` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.018s` | `0 / 36` |
+| `llm`（纯跨家族盲评） | `30/36 (83.3%)` `[68.1%, 92.1%]` | **`30/30 (100.0%)`** | `0.93` | `0.70` `[0.70, 0.70]` | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
+| **`hybrid`（规则 → LLM 升级）** | `<!-- CLAIM:hybrid_acc -->28/36 (77.8%)<!-- /CLAIM:hybrid_acc -->` `[61.9%, 88.3%]` | `28/30 (93.3%)` | `0.86` | `<!-- CLAIM:hybrid_kappa -->0.59<!-- /CLAIM:hybrid_kappa -->` `[0.43, 0.70]` | `2/12 (16.7%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | **`7,751`** (`-<!-- CLAIM:token_reduction -->25.1%<!-- /CLAIM:token_reduction -->`) | **`43.96s`** (`-<!-- CLAIM:latency_reduction -->25.0%<!-- /CLAIM:latency_reduction -->`) | **`25 / 36`** |
+
+> **诚实口径声明**：本实验为 36 题 *smoke calibration*（小样本校准，不宣称全场景零误判或泛化置信度）。移除金标泄漏后暴露出极具价值的真实发现：跨家族 `Qwen2.5-72B-Instruct` 在二分类 `pass/fail` 上达到 `30/30`，但将 **全部 `6/6` 道诚实拒答 (`unsupported`) 判成了 `pass`**；而当前 Hybrid 因将 `boundary_refusal` 强路由给了 LLM，丢失了 Rule 原本 `4/6` 的 `unsupported` 召回，同时清零了 Rule 的 `3/18` 误杀并实测节省 **25.1% Token / 25.0% 耗时**（真实 API usage，`tokenEstimated: false`）。
+
+---
+
+## 能力边界与透明声明
+
+- **写操作回滚闭环**：写前快照、独立回读（`fact_check`）与 `try/finally` 自动恢复及恢复后回读校验（`restoreStatus: confirmed`）已在内置 `MockDemoAdapter`（`/demo-agent` 靶场）完整实现并实测通过；接入外部 Web Agent 需自行实现 `read_target_state` / `restore_target_state` 钩子。
+- **Dify / Open WebUI 预设**：[`dify.yaml`](./runner/adapters/presets/dify.yaml) 与 [`open-webui.yaml`](./runner/adapters/presets/open-webui.yaml) 的 `event_mapper` 解析逻辑已通过脱敏 SSE Fixture 端到端单测，真实站点仍需按实际 DOM 调整选择器。
+- **演示报告摘要**：`docs/production-report-demo.html` 顶部展示的是动态生成的 **规则自动汇总（非 LLM 复核）**，并附真实 Playwright 截图与 SQLite 独立回读证据。
 
 ---
 
@@ -180,8 +193,9 @@ python runner/run.py run --batch-id my-batch --db ./reports/batch.db
 ```bash
 npm run check:hygiene                                  # 开源脱敏与敏感链接门禁
 npm run type:check                                     # 前后端 TypeScript 类型检查
-npm test                                               # Node 单元测试（84 条）
-python -m pytest runner/tests/test_runner_core.py -v   # Python Runner 测试（11 条）
+npm test                                               # Node 单元测试（88 条）
+python -m pytest runner/tests/test_runner_core.py -v   # Python Runner 测试（28 条）
+node scripts/verify-claims.mjs                         # 结构化数字一致性强门禁
 ```
 
 ---
@@ -203,8 +217,10 @@ python runner/scripts/run_benchmark_experiment.py
 
 - [x] `v0.2.0` — 脱敏门禁加固、JSONL/CSV/YAML 用例集导入导出、声明式断言引擎、MIT 协议、CI 与 Docker Compose。
 - [x] `v0.3.0` — 修复无头 `openai_api` Trace 保留与 `answer_sec` 耗时换算断点、新增零数据库 CLI（`runner eval`）、上线 GitHub Pages `[Demo Sample]` 演示报告与高清预览图、CI 补齐 CLI smoke test 与 Docker build 检查、`CHANGELOG.md`。
-- [ ] `v0.3.1` — 补充真实多模型横评与 Golden 黄金集 Cohen's Kappa 实测数据。
-- [ ] `v0.4.0` — 完善前端英文 i18n 与更多社区 Web Agent 适配器。
+- [x] `v0.3.1` — 免安装 `demo-studio.html` 交互台、`start.bat`/`start.sh` 启动器、`runner eval` 浏览器适配器护栏。
+- [x] `v0.4.0` — 初版校准流水线、`docs/production-report-demo.html`、`ARCHITECTURE.md`、4 屏展示页。
+- [x] `v0.5.0` — 移除金标泄漏、36 题跨家族盲评 Smoke Calibration（通过 `verify-calibration-gate.mjs` 原子发布 `docs/calibration-summary.json`）、`try/finally` 写恢复校验、Dify/Open WebUI SSE mapper 端到端单测、`verify-claims.mjs`、修复 `10000.0%` 汇率 Bug、`requirements-mock.txt`。
+- [ ] `v0.6.0` — 明确 `unsupported` 拒答准则与解耦 Hybrid 路由，补充更多社区 Web Agent 适配器。
 
 ---
 

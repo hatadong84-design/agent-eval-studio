@@ -163,9 +163,85 @@ class GenericWebAdapter(SiteAdapter):
         sse_cfg = self.profile.get("sse", {})
         type_field = str(sse_cfg.get("event_type_field") or "type")
         delta_field = str(sse_cfg.get("delta_field") or "delta")
+        event_name = str(raw_event.get("event") or "message").strip().lower()
         data = raw_event.get("data")
         if not isinstance(data, dict):
             return None
+
+        # OpenAI / Open WebUI nested streaming chunk: choices[0].delta.content / model
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices:
+            first = choices[0] if isinstance(choices[0], dict) else {}
+            delta_obj = first.get("delta") if isinstance(first.get("delta"), dict) else {}
+            if isinstance(delta_obj.get("content"), str) and delta_obj["content"]:
+                return {
+                    "event": "answer_delta",
+                    "data": {
+                        "type": "answer_delta",
+                        "delta": delta_obj["content"],
+                        **({"model": data["model"]} if data.get("model") else {}),
+                    },
+                }
+            if isinstance(delta_obj.get("tool_calls"), list) and delta_obj["tool_calls"]:
+                tc = delta_obj["tool_calls"][0]
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                return {
+                    "event": "tool_call",
+                    "data": {
+                        "type": "tool_call",
+                        "callId": str(tc.get("id") or f"call_{tc.get('index', 0)}"),
+                        "name": str(fn.get("name") or "tool"),
+                        "arguments": fn.get("arguments") or "",
+                        "status": "ok",
+                    },
+                }
+            if data.get("model") and not delta_obj.get("content"):
+                return {
+                    "event": "meta",
+                    "data": {"type": "meta", "model": str(data["model"])},
+                }
+
+        # Dify workflow / chat SSE events
+        dify_event = str(data.get("event") or event_name).strip().lower()
+        if dify_event in ("message", "agent_message") and isinstance(data.get("answer"), str):
+            return {
+                "event": "answer_delta",
+                "data": {"type": "answer_delta", "delta": data["answer"]},
+            }
+        if dify_event == "message_end":
+            meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            retriever = meta.get("retriever_resources")
+            if isinstance(retriever, list) and retriever:
+                return {
+                    "event": "kb_search",
+                    "data": {
+                        "type": "kb_search",
+                        "query": str(data.get("query") or ""),
+                        "contexts": [
+                            {
+                                "fileName": str(r.get("document_name") or r.get("dataset_name") or "kb"),
+                                "score": float(r.get("score") or 0.0),
+                                "text": str(r.get("content") or "")[:300],
+                            }
+                            for r in retriever
+                            if isinstance(r, dict)
+                        ],
+                    },
+                }
+            return {
+                "event": "done",
+                "data": {"type": "done"},
+            }
+        if dify_event == "workflow_finished":
+            outputs = (data.get("data") or {}).get("outputs") if isinstance(data.get("data"), dict) else None
+            if isinstance(outputs, dict) and isinstance(outputs.get("answer"), str):
+                return {
+                    "event": "answer_delta",
+                    "data": {"type": "answer_delta", "delta": outputs["answer"]},
+                }
+            return {"event": "done", "data": {"type": "done"}}
+
+        # Generic flat-field mapping fallback
         normalized = dict(data)
         if type_field in data and "type" not in normalized:
             normalized["type"] = data[type_field]

@@ -20,13 +20,30 @@ if "%CHOICE%"=="1" (
     exit /b 0
 )
 if "%CHOICE%"=="2" (
+    python -c "import yaml" >nul 2>&1
+    if errorlevel 1 (
+        echo.
+        echo [提示] 未检测到 PyYAML（mock CLI 最小依赖）。
+        set /p INSTALL_YAML="是否立即安装 runner\requirements-mock.txt? (Y/n): "
+        if /I "%INSTALL_YAML%"=="N" (
+            echo 已取消安装，可手动运行: pip install -r runner\requirements-mock.txt
+            pause
+            exit /b 1
+        )
+        python -m pip install -r runner\requirements-mock.txt
+        if errorlevel 1 (
+            echo [错误] 依赖安装失败，请检查 Python / pip 环境。
+            pause
+            exit /b 1
+        )
+    )
     python runner\run.py eval --dataset datasets\demo-agent.jsonl --adapter mock --out-html reports\demo-report.html --out-json reports\eval-summary.json --fail-on-error
     if exist reports\demo-report.html start "" reports\demo-report.html
     pause
     exit /b 0
 )
 if "%CHOICE%"=="3" (
-    powershell -ExecutionPolicy Bypass -File "%~dp0scripts\run-real-benchmark.ps1"
+    powershell -ExecutionPolicy Bypass -File "%~dp0scripts\run-golden-calibration.ps1"
     pause
     exit /b 0
 )

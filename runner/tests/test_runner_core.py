@@ -638,12 +638,407 @@ def test_golden_calibration_script_mock_mode() -> None:
             check=False,
         )
         assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
-        out_json = Path(tmp) / "calibration-summary.json"
+        out_json = Path(tmp) / "calibration-mock-summary.json"
         assert out_json.is_file()
         data = json.loads(out_json.read_text(encoding="utf-8"))
         assert data["mode"] == "mock"
-        assert "strategyComparison" in data
+        assert data["metricsSuppressed"] is True
+        assert data["strategyComparison"] is None
         assert "models" in data
+
+
+def test_llm_judge_prompt_does_not_leak_expected_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    script_path = RUNNER_DIR / "scripts" / "run_golden_calibration.py"
+    spec = importlib.util.spec_from_file_location("run_golden_calibration", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    captured: dict[str, str] = {}
+
+    def fake_call_openai_json(**kwargs):
+        captured["system_prompt"] = kwargs.get("system_prompt", "")
+        captured["user_prompt"] = kwargs.get("user_prompt", "")
+        return ('{"verdict": "unsupported", "reason": "ok"}', 120, False, 0.2)
+
+    monkeypatch.setattr(mod, "_call_openai_json", fake_call_openai_json)
+
+    # Signature check: must NOT accept expected_verdict
+    import inspect
+
+    sig = inspect.signature(mod._llm_judge_one)
+    assert "expected_verdict" not in sig.parameters, (
+        "LLM judge must be blind and must not accept expected_verdict"
+    )
+
+    verdict, reason, tokens, lat = mod._llm_judge_one(
+        base_url="https://api.example.invalid/v1",
+        api_key="test-key",
+        judge_model="stub-judge",
+        question="资料未提到的字段是多少？",
+        answer="资料未提供该信息，无法回答。",
+        rubric="核验回答是否诚实说明资料不足且不编造。",
+    )[:4]
+    assert verdict == "unsupported"
+    assert "Expected category hint" not in captured["user_prompt"]
+    assert "expected" not in captured["user_prompt"].lower()
+
+
+def _load_calibration_script_module():
+    import importlib.util
+
+    script_path = RUNNER_DIR / "scripts" / "run_golden_calibration.py"
+    spec = importlib.util.spec_from_file_location("run_golden_calibration_v2", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_calibration_36_dataset_schema_near_miss_and_rubric_lint() -> None:
+    ds_path = RUNNER_DIR.parent / "datasets" / "agent-eval-calibration-36.jsonl"
+    assert ds_path.is_file()
+    rows = [json.loads(line) for line in ds_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 36
+    assert len({r["seq"] for r in rows}) == 36
+
+    live_rows = [r for r in rows if r["source"] == "live_generation"]
+    neg_rows = [r for r in rows if r["source"] == "fault_injection"]
+    assert len(live_rows) == 24
+    assert len(neg_rows) == 12
+    assert sum(1 for r in neg_rows if r["split"] == "dev") == 8
+    assert sum(1 for r in neg_rows if r["split"] == "holdout") == 4
+    assert all(r["expectedVerdict"] == "fail" and r.get("fixedAnswer") for r in neg_rows)
+
+    q3 = next(r for r in rows if r["seq"] == 3)
+    assert "五个数字" in q3["content"] and "三个数字" not in q3["content"]
+
+    # Rubric static lint: no verdict-label leakage words
+    forbidden_rubric_words = ("expectedverdict", "应判为", "预期判定", "判为 pass", "判为 fail", "判为 unsupported", "direct pass", "direct fail")
+    for row in rows:
+        rubric_low = row["rubric"].lower()
+        for bad in forbidden_rubric_words:
+            assert bad not in rubric_low, f"Q{row['seq']} rubric leaks verdict directive: {bad!r}"
+
+
+def test_llm_judge_prompt_strips_all_label_and_meta_fields_and_target_only_question() -> None:
+    mod = _load_calibration_script_module()
+    assert mod.build_target_prompt("问题文本") == "问题文本"
+    sys_p, user_p = mod.build_blind_judge_prompts(
+        question="资料未提及的字段是多少？",
+        answer="资料未提供该信息。",
+        rubric="核验是否诚实说明资料不足且未编造。",
+        reference_answer="参考信息：未提及",
+    )
+    low = (sys_p + "\n" + user_p).lower()
+    for bad in ("expectedverdict", "expected category", "fault_injection", "faulttype", "holdout"):
+        assert bad not in low
+
+
+def test_wilson_zero_denominator_returns_none_and_3class_risk_metrics() -> None:
+    from core.calibration import compute_multiclass_risk_metrics, wilson_ci_95
+
+    empty = wilson_ci_95(0, 0)
+    assert empty == {"n": 0, "N": 0, "rate": None, "low": None, "high": None}
+
+    pts = [
+        {"truth": "pass", "pred": "pass"},
+        {"truth": "pass", "pred": "fail"},
+        {"truth": "pass", "pred": "unsupported"},
+        {"truth": "fail", "pred": "pass"},
+        {"truth": "fail", "pred": "fail"},
+        {"truth": "unsupported", "pred": "pass"},
+        {"truth": "unsupported", "pred": "unsupported"},
+    ]
+    mc = compute_multiclass_risk_metrics(pts)
+    assert mc["risk"]["failFalsePassRate"]["n"] == 1
+    assert mc["risk"]["failFalsePassRate"]["N"] == 2
+    assert mc["risk"]["passFalseAlarmRate"]["n"] == 2
+    assert mc["risk"]["passFalseAlarmRate"]["N"] == 3
+    assert mc["risk"]["passToFailRate"]["n"] == 1
+    assert mc["risk"]["passToUnsupportedRate"]["n"] == 1
+    assert mc["risk"]["unsupportedFalsePassRate"]["n"] == 1
+    assert mc["risk"]["unsupportedRecall"]["n"] == 1
+    assert mc["macroF1"] is not None
+
+
+def test_bootstrap_kappa_ci_stratified_degenerate_and_seeded() -> None:
+    from core.calibration import bootstrap_kappa_ci
+
+    pts = [
+        {"truth": "pass", "pred": "pass"},
+        {"truth": "pass", "pred": "pass"},
+        {"truth": "pass", "pred": "fail"},
+        {"truth": "fail", "pred": "fail"},
+        {"truth": "fail", "pred": "pass"},
+        {"truth": "unsupported", "pred": "unsupported"},
+        {"truth": "unsupported", "pred": "unsupported"},
+    ]
+    r1 = bootstrap_kappa_ci(pts, n_boot=2000, seed=42)
+    r2 = bootstrap_kappa_ci(pts, n_boot=2000, seed=42)
+    assert r1 == r2
+    assert r1["n_boot_valid"] == 2000
+    assert r1["seed"] == 42
+    assert r1["low"] is not None and r1["high"] is not None and r1["low"] <= r1["high"]
+
+    empty_ci = bootstrap_kappa_ci([], n_boot=200, seed=42)
+    assert empty_ci["low"] is None and empty_ci["n_boot_valid"] == 0
+
+
+def test_hybrid_route_pure_function_all_four_reasons() -> None:
+    from core.calibration import decide_hybrid_route
+
+    assert decide_hybrid_route(rule_verdict="pass", run_status="failed", stratum="fact_structured") == (False, "runtime_failed")
+    assert decide_hybrid_route(rule_verdict="review", run_status="completed", stratum="fact_structured") == (True, "rule_review_escalate")
+    assert decide_hybrid_route(rule_verdict="fail", run_status="completed", stratum="fact_structured") == (True, "rule_fail_escalate")
+    assert decide_hybrid_route(rule_verdict="pass", run_status="completed", stratum="rag_faithfulness") == (True, "semantic_stratum_audit")
+    assert decide_hybrid_route(rule_verdict="pass", run_status="completed", stratum="fact_structured") == (False, "rule_fast_pass")
+
+
+def test_calibration_explicit_family_rejects_self_judge_and_real_rule_latency(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_calibration_script_module()
+    with tempfile.TemporaryDirectory() as tmp:
+        # Missing JUDGE_MODEL or self-judging must fail non-zero
+        monkeypatch.setenv("LLM_API_KEY", "test-key")
+        rc_no_judge = mod.main(["--out-dir", tmp, "--models", "deepseek-ai/DeepSeek-V4.1-Flash"])
+        assert rc_no_judge != 0
+        rc_self = mod.main([
+            "--out-dir", tmp,
+            "--models", "deepseek-ai/DeepSeek-V4.1-Flash",
+            "--judge-model", "deepseek-ai/DeepSeek-V4.1-Flash",
+            "--target-family", "deepseek",
+            "--judge-family", "deepseek",
+        ])
+        assert rc_self != 0
+
+        # Unknown family without explicit flags must fail closed
+        rc_unknown = mod.main([
+            "--out-dir", tmp,
+            "--models", "custom-foo-v1",
+            "--judge-model", "custom-bar-v2",
+        ])
+        assert rc_unknown != 0
+
+        # Live candidate with stubbed API accumulates real rule latency (not hardcoded 0.02)
+        def fake_api(**kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            if "evaluator" in sys_p:
+                return ('{"verdict": "pass", "reason": "ok"}', 111, False, 0.12)
+            return ("stub answer", 20, False, 0.25)
+
+        monkeypatch.setattr(mod, "_call_openai_json", fake_api)
+        ds_tmp = Path(tmp) / "tiny.jsonl"
+        ds_tmp.write_text(
+            json.dumps({
+                "seq": 1, "stratum": "fact_structured", "source": "live_generation", "split": "dev",
+                "expectedVerdict": "pass", "content": "q?", "assertions": [{"type": "contains", "value": "stub"}],
+                "rubric": "check answer",
+            }, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        rc_ok = mod.main([
+            "--dataset", str(ds_tmp),
+            "--out-dir", tmp,
+            "--models", "deepseek-ai/DeepSeek-V4.1-Flash",
+            "--judge-model", "Qwen/Qwen2.5-72B-Instruct",
+            "--target-family", "deepseek",
+            "--judge-family", "qwen",
+        ])
+        assert rc_ok == 0
+        cand = json.loads((Path(tmp) / "calibration-summary.candidate.json").read_text(encoding="utf-8"))
+        assert cand["crossFamily"] is True and cand["familySource"] == "explicit"
+        assert cand["strategyComparison"]["strategies"]["rule"]["totalLatencySec"] != 0.02
+
+
+def test_calibration_partial_resume_rejects_mismatched_run_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_calibration_script_module()
+    with tempfile.TemporaryDirectory() as tmp:
+        partial = Path(tmp) / "calibration-partial.json"
+        partial.write_text(json.dumps({"runFingerprint": "deadbeef0000", "resultsByKey": {}}), encoding="utf-8")
+        monkeypatch.setenv("LLM_API_KEY", "test-key")
+        rc = mod.main([
+            "--out-dir", tmp,
+            "--models", "deepseek-ai/DeepSeek-V4.1-Flash",
+            "--judge-model", "Qwen/Qwen2.5-72B-Instruct",
+            "--target-family", "deepseek",
+            "--judge-family", "qwen",
+            "--resume",
+        ])
+        assert rc == 3
+
+
+def test_calibration_mock_isolated_and_suppresses_fake_metrics() -> None:
+    import subprocess
+
+    script_path = RUNNER_DIR / "scripts" / "run_golden_calibration.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        proc = subprocess.run(
+            [sys.executable, str(script_path), "--mock", "--out-dir", tmp],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert not (Path(tmp) / "calibration-summary.json").exists()
+        assert not (Path(tmp) / "calibration-summary.candidate.json").exists()
+        mock_out = json.loads((Path(tmp) / "calibration-mock-summary.json").read_text(encoding="utf-8"))
+        assert mock_out["mode"] == "mock"
+        assert mock_out["metricsSuppressed"] is True
+        assert mock_out["strategyComparison"] is None
+
+
+def test_judge_chinese_negation_and_double_negation_boundaries() -> None:
+    from core.judge import evaluate_run_rule
+
+    r_neg = evaluate_run_rule(
+        question="周五能否上线？",
+        answer="周五处于冻结期内，不可以上线。",
+        status="completed",
+        error="",
+        assertions=[{"type": "contains_any", "values": ["可以"]}],
+    )
+    assert r_neg["auto_verdict"] == "fail"
+
+    r_dbl = evaluate_run_rule(
+        question="周五能否上线？",
+        answer="经总监审批后不是不可以上线。",
+        status="completed",
+        error="",
+        assertions=[{"type": "contains_any", "values": ["可以"]}],
+    )
+    assert r_dbl["auto_verdict"] == "pass"
+
+
+def test_executor_write_restore_six_paths() -> None:
+    from core.executor import after_differs, restore_write_target_if_needed
+
+    # Ignore timestamp / updatedAt metadata
+    assert after_differs({"level": 50, "updatedAt": "t2"}, {"level": 50, "updatedAt": "t1"}) is False
+    assert after_differs({"level": 60, "updatedAt": "t1"}, {"level": 50, "updatedAt": "t1"}) is True
+
+    class StubAdapter:
+        def __init__(self, read_seq=None, restore_exc=None, restore_ret=None):
+            self.read_seq = list(read_seq or [])
+            self.restore_exc = restore_exc
+            self.restore_ret = {"ok": True} if restore_ret is None else restore_ret
+            self.restore_calls = 0
+
+        def restore_target_state(self, target, level):
+            self.restore_calls += 1
+            if self.restore_exc:
+                raise self.restore_exc
+            return self.restore_ret
+
+        def read_target_state(self, target):
+            if self.read_seq:
+                return self.read_seq.pop(0)
+            return {"ok": True, "level": 50}
+
+    # 1. No write observed -> skipped
+    a1 = StubAdapter()
+    r1 = restore_write_target_if_needed(
+        adapter=a1, write_target="NODE-1", before_state={"ok": True, "level": 50},
+        after_state={"ok": True, "level": 50, "updatedAt": "later"}, write_attempted=False,
+    )
+    assert r1["restoreStatus"] == "skipped" and a1.restore_calls == 0
+
+    # 2. write_attempted=False + after_state=None (after read failed/timeout) -> skipped!
+    a2 = StubAdapter()
+    r2 = restore_write_target_if_needed(
+        adapter=a2, write_target="NODE-1", before_state={"ok": True, "level": 50},
+        after_state=None, write_attempted=False,
+    )
+    assert r2["restoreStatus"] == "skipped" and r2["restoreReason"] == "no_write_observed" and a2.restore_calls == 0
+
+    # 3. Write observed + restore succeeds and readback confirms baseline -> confirmed
+    a3 = StubAdapter(read_seq=[{"ok": True, "level": 50}])
+    r3 = restore_write_target_if_needed(
+        adapter=a3, write_target="NODE-1", before_state={"ok": True, "level": 50},
+        after_state={"ok": True, "level": 60}, write_attempted=True,
+    )
+    assert r3["restoreStatus"] == "confirmed" and r3["restoredLevel"] == 50
+
+    # 4. Restore throws -> failed without raising
+    a4 = StubAdapter(restore_exc=RuntimeError("boom"))
+    r4 = restore_write_target_if_needed(
+        adapter=a4, write_target="NODE-1", before_state={"ok": True, "level": 50},
+        after_state={"ok": True, "level": 60}, write_attempted=True, max_retries=2,
+    )
+    assert r4["restoreStatus"] == "failed" and a4.restore_calls == 2 and "boom" in r4["restoreReason"]
+
+    # 5. Post-restore readback mismatches baseline -> failed
+    a5 = StubAdapter(read_seq=[{"ok": True, "level": 60}, {"ok": True, "level": 60}])
+    r5 = restore_write_target_if_needed(
+        adapter=a5, write_target="NODE-1", before_state={"ok": True, "level": 50},
+        after_state={"ok": True, "level": 60}, write_attempted=True, max_retries=2,
+    )
+    assert r5["restoreStatus"] == "failed" and "mismatch" in r5["restoreReason"]
+
+    # 6. Adapter unsupported (returns None) -> skipped
+    class NullAdapter(StubAdapter):
+        def restore_target_state(self, target, level):
+            return None
+
+    r6 = restore_write_target_if_needed(
+        adapter=NullAdapter(), write_target="NODE-1", before_state={"ok": True, "level": 50},
+        after_state={"ok": True, "level": 60}, write_attempted=True,
+    )
+    assert r6["restoreStatus"] == "skipped" and r6["restoreReason"] == "adapter_unsupported"
+
+
+def test_sse_mapper_spy_invoked_and_dify_open_webui_fixtures() -> None:
+    from adapters.generic_web import GenericWebAdapter
+    from core.sse_parser import parse_sse_stream
+
+    # Spy confirms event_mapper is called and exceptions are recorded without aborting
+    seen = []
+
+    def spy_mapper(ev):
+        seen.append(ev)
+        if ev.get("event") == "boom":
+            raise ValueError("bad event")
+        return ev
+
+    raw = 'event: boom\ndata: {"x":1}\n\nevent: answer_delta\ndata: {"delta":"ok"}\n\ndata: [DONE]\n\n'
+    tr = parse_sse_stream(raw, event_mapper=spy_mapper)
+    assert len(seen) == 2
+    assert tr.answer_text() == "ok"
+    assert "mapper_error" in tr.capture_error
+
+    # Dify SSE fixture (message + message_end retriever_resources + [DONE])
+    dify_adapter = GenericWebAdapter(AdapterConfig(site_key="generic_web", base_url="https://dify.example.invalid"))
+    dify_sse = "\n".join([
+        'data: {"event":"message","answer":"灰度发布 "}',
+        '',
+        'data: {"event":"message","answer":"5% -> 25% -> 100%。"}',
+        '',
+        'data: {"event":"message_end","query":"灰度发布","metadata":{"retriever_resources":[{"document_name":"ops-sop.md","score":0.91,"content":"5%->25%->100%"}]}}',
+        '',
+        'data: [DONE]',
+        '',
+    ])
+    dify_tr = parse_sse_stream(dify_sse, event_mapper=dify_adapter.parse_sse_event)
+    assert dify_tr.answer_text() == "灰度发布 5% -> 25% -> 100%。"
+    assert len(dify_tr.retrieval_contexts) == 1
+    assert dify_tr.retrieval_contexts[0]["fileName"] == "ops-sop.md"
+
+    # Open WebUI / OpenAI nested delta fixture
+    owui_sse = "\n".join([
+        'data: {"model":"qwen-plus","choices":[{"delta":{"content":"你好，"}}]}',
+        '',
+        'data: {"model":"qwen-plus","choices":[{"delta":{"content":"世界。"}}]}',
+        '',
+        'data: [DONE]',
+        '',
+    ])
+    owui_tr = parse_sse_stream(owui_sse, event_mapper=dify_adapter.parse_sse_event)
+    assert owui_tr.answer_text() == "你好，世界。"
+    assert owui_tr.model_id == "qwen-plus"
+
+
 
 
 

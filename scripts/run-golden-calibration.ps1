@@ -1,46 +1,69 @@
-﻿# Agent Eval Studio — 24 题双模型 + 三策略裁判校准一键脚本（API Key 隐藏输入，不落盘、不回显）
+﻿# Agent Eval Studio v0.5.0 — 36 题双轨盲评跨家族校准启动器
+# 隐私安全：API Key 通过 Read-Host -AsSecureString 隐藏输入，仅存于当前进程内存，
+# 不写入命令行、日志文件、partial JSON、stdout 或 Git。
+# 发布安全：先输出 candidate JSON -> 通过 verify-calibration-gate.mjs 强门禁 -> 原子 rename 至 docs/calibration-summary.json。
 
 $ErrorActionPreference = "Stop"
 
 Write-Host ""
-Write-Host "=== Agent Eval Studio v0.4.0 · 24 题 Golden 校准实验 ===" -ForegroundColor Cyan
-Write-Host "  1) 硅基流动 SiliconFlow (推荐：Qwen2.5-7B vs DeepSeek-V3)"
-Write-Host "  2) DeepSeek 官方 API (deepseek-chat)"
-Write-Host "  3) 阿里云百炼 DashScope (qwen-turbo vs qwen-plus)"
-Write-Host "  4) 自定义 OpenAI-compatible Endpoint"
-$choice = Read-Host "选择服务商 (1-4，默认 1)"
+Write-Host "=== Agent Eval Studio v0.5.0 · 36 题双轨跨家族盲评校准 ===" -ForegroundColor Cyan
+Write-Host "  1) 硅基流动 SiliconFlow (推荐：被测 DeepSeek-V4.1-Flash · 裁判 Qwen/Qwen2.5-72B-Instruct)"
+Write-Host "  2) 阿里云百炼 DashScope (被测 qwen-plus · 请手动填写不同家族裁判)"
+Write-Host "  3) 自定义 OpenAI-compatible Endpoint (请显式提供跨家族模型)"
+$choice = Read-Host "选择服务商 (1-3，默认 1)"
 if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "1" }
 
 switch ($choice.Trim()) {
     "1" {
         $baseUrl = "https://api.siliconflow.cn/v1"
-        $defaultModels = "Qwen/Qwen2.5-7B-Instruct,deepseek-ai/DeepSeek-V3"
-        $defaultJudge = "deepseek-ai/DeepSeek-V3"
+        $defaultModels = "deepseek-ai/DeepSeek-V4.1-Flash"
+        $defaultTargetFamily = "deepseek"
+        $defaultJudge = "Qwen/Qwen2.5-72B-Instruct"
+        $defaultJudgeFamily = "qwen"
     }
     "2" {
-        $baseUrl = "https://api.deepseek.com/v1"
-        $defaultModels = "deepseek-chat"
-        $defaultJudge = "deepseek-chat"
-    }
-    "3" {
         $baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        $defaultModels = "qwen-turbo,qwen-plus"
-        $defaultJudge = "qwen-plus"
+        $defaultModels = "qwen-plus"
+        $defaultTargetFamily = "qwen"
+        $defaultJudge = ""
+        $defaultJudgeFamily = ""
     }
     default {
         $baseUrl = (Read-Host "请输入 BASE_URL").Trim()
-        $defaultModels = "gpt-4o-mini"
-        $defaultJudge = "gpt-4o-mini"
+        $defaultModels = ""
+        $defaultTargetFamily = ""
+        $defaultJudge = ""
+        $defaultJudgeFamily = ""
     }
 }
 
 $modelsInput = Read-Host "被测模型（逗号分隔，回车默认: $defaultModels）"
 $models = if ([string]::IsNullOrWhiteSpace($modelsInput)) { $defaultModels } else { $modelsInput.Trim() }
 
-$judgeInput = Read-Host "裁判模型 JUDGE_MODEL（回车默认: $defaultJudge）"
+$tfInput = Read-Host "被测模型家族 target-family（显式填写，回车默认: $defaultTargetFamily）"
+$targetFamily = if ([string]::IsNullOrWhiteSpace($tfInput)) { $defaultTargetFamily } else { $tfInput.Trim().ToLower() }
+
+$judgeInput = Read-Host "跨家族裁判模型 JUDGE_MODEL（回车默认: $defaultJudge）"
 $judge = if ([string]::IsNullOrWhiteSpace($judgeInput)) { $defaultJudge } else { $judgeInput.Trim() }
 
-$secureKey = Read-Host "请粘贴 API Key（隐藏输入，绝不保存）" -AsSecureString
+$jfInput = Read-Host "裁判模型家族 judge-family（必须与被测不同，回车默认: $defaultJudgeFamily）"
+$judgeFamily = if ([string]::IsNullOrWhiteSpace($jfInput)) { $defaultJudgeFamily } else { $jfInput.Trim().ToLower() }
+
+if ([string]::IsNullOrWhiteSpace($models) -or [string]::IsNullOrWhiteSpace($judge) -or [string]::IsNullOrWhiteSpace($targetFamily) -or [string]::IsNullOrWhiteSpace($judgeFamily)) {
+    Write-Host "ERROR: 被测模型、裁判模型及双方显式家族均为必填项。" -ForegroundColor Red
+    exit 1
+}
+
+if ($targetFamily -eq $judgeFamily) {
+    Write-Host "ERROR: 禁止同家族裁判 ($targetFamily == $judgeFamily)。请更换不同家族的 JUDGE_MODEL。" -ForegroundColor Red
+    exit 1
+}
+
+$resumeChoice = Read-Host "是否从 calibration-partial.json 断点续跑？(y/N)"
+$resumeFlag = @()
+if ($resumeChoice -match "^[yY]") { $resumeFlag = @("--resume") }
+
+$secureKey = Read-Host "请粘贴 API Key（隐藏输入，不落盘、不回显）" -AsSecureString
 $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
 try {
     $env:LLM_API_KEY = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
@@ -53,19 +76,38 @@ if ([string]::IsNullOrWhiteSpace($env:LLM_API_KEY)) {
     exit 1
 }
 
-$env:BASE_URL = $baseUrl
-$env:EVAL_MODELS = $models
-$env:JUDGE_MODEL = $judge
 $env:PYTHONUTF8 = "1"
-
 try {
-    python runner/scripts/run_golden_calibration.py
-    if ($LASTEXITCODE -eq 0 -and (Test-Path "reports/calibration/calibration-summary.json")) {
-        node scripts/render-benchmark-report.mjs
-        Write-Host ""
-        Write-Host "全部完成！把以下提示发给我即可更新官网与 README：" -ForegroundColor Green
-        Write-Host "  '校准跑完了'" -ForegroundColor Cyan
+    python runner/scripts/run_golden_calibration.py `
+        --dataset datasets/agent-eval-calibration-36.jsonl `
+        --base-url $baseUrl `
+        --models $models `
+        --judge-model $judge `
+        --target-family $targetFamily `
+        --judge-family $judgeFamily `
+        @resumeFlag
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "校准运行失败（exit=$LASTEXITCODE），docs/ 未被修改。" -ForegroundColor Red
+        exit $LASTEXITCODE
     }
+
+    Write-Host ""
+    Write-Host "正在执行发布强门禁 verify-calibration-gate.mjs..." -ForegroundColor Cyan
+    node scripts/verify-calibration-gate.mjs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "发布强门禁未通过，docs/ 未被修改。" -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+
+    node scripts/render-benchmark-report.mjs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    python scripts/build-demo-studio.py
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    Write-Host ""
+    Write-Host "全部完成且已通过强门禁原子发布到 docs/calibration-summary.json！" -ForegroundColor Green
+    Write-Host "把 '盲评校准跑完了' 发给我即可完成 README、ARCHITECTURE 与 v0.5.0 发布。" -ForegroundColor Cyan
 } finally {
     Remove-Item Env:LLM_API_KEY -ErrorAction SilentlyContinue
 }

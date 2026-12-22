@@ -44,6 +44,8 @@ class ParsedSseTrace:
             payload["reasoningEffort"] = self.reasoning_effort
         if self.capture_error:
             payload["captureError"] = self.capture_error
+        if self.guard_events:
+            payload["guardEvents"] = self.guard_events
         return payload
 
 
@@ -87,12 +89,32 @@ def parse_sse_stream(
     raw_body: str,
     endpoint: str = "/demo-agent/api/chat/stream",
     turn: int = 1,
+    event_mapper: Any | None = None,
 ) -> ParsedSseTrace:
-    """Parse raw SSE text into a `ParsedSseTrace` compatible with backend `normalizeTrace`."""
+    """Parse raw SSE text into a `ParsedSseTrace` compatible with backend `normalizeTrace`.
+
+    When `event_mapper` is provided, each raw `{event, data}` item is first passed through
+    `event_mapper(raw_event) -> canonical_event | None`. Mapper exceptions are recorded into
+    `trace.capture_error` without aborting the rest of the stream.
+    """
     trace = ParsedSseTrace(endpoint=endpoint)
     pending_tools: dict[str, dict[str, Any]] = {}
 
-    for item in iter_raw_sse_events(raw_body):
+    for raw_item in iter_raw_sse_events(raw_body):
+        item: dict[str, Any] | None = raw_item
+        if callable(event_mapper):
+            try:
+                mapped = event_mapper(raw_item)
+            except Exception as exc:
+                err_note = f"mapper_error: {type(exc).__name__}: {exc}"
+                trace.capture_error = (
+                    f"{trace.capture_error}; {err_note}" if trace.capture_error else err_note
+                )
+                continue
+            if mapped is None:
+                continue
+            item = mapped
+
         trace.raw_event_count += 1
         event_name = str(item.get("event") or "message").strip().lower()
         data = item.get("data")
@@ -101,6 +123,8 @@ def parse_sse_stream(
 
         # Normalize when event type is embedded inside data.type
         kind = str(data.get("type") or event_name).strip().lower()
+        if not trace.model_id and (data.get("model") or data.get("modelId")):
+            trace.model_id = str(data.get("model") or data.get("modelId"))
 
         if kind in ("meta", "session", "start"):
             if data.get("model") or data.get("modelId"):

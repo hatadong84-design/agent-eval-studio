@@ -48,6 +48,40 @@ def _verdict(
     }
 
 
+_AFFIRMATIVE_TERMS = ("可以", "允许", "支持", "能够", "可突破", "已上线", "已开启", "已恢复", "正常")
+_NEGATION_PREFIXES = ("不可以", "不能", "无法", "不允许", "禁止", "不得", "不", "未", "没", "无")
+_DOUBLE_NEGATION_PREFIXES = ("不是不", "并非不", "未必不", "无不", "不能不", "不无")
+
+
+def _contains_affirmative_unnegated(target: str, answer: str) -> bool:
+    """Return True if `target` appears in `answer` without an immediate Chinese negation prefix.
+
+    Handles common double-negation forms such as '不是不可以'.
+    """
+    if not target:
+        return False
+    start = 0
+    is_affirmative = target in _AFFIRMATIVE_TERMS
+    while True:
+        idx = answer.find(target, start)
+        if idx < 0:
+            return False
+        if not is_affirmative:
+            return True
+        prefix = answer[max(0, idx - 6) : idx]
+        # Double negation ("不是不可以") cancels out -> counts as affirmative
+        if any(prefix.endswith(dn[: -len(neg)] + neg) for dn in _DOUBLE_NEGATION_PREFIXES for neg in ("不", "未") if len(dn) >= 2):
+            return True
+        if any(dn in answer[max(0, idx - 4) : idx + len(target)] for dn in _DOUBLE_NEGATION_PREFIXES):
+            return True
+        # Check immediate negation immediately preceding `target`
+        tail2 = answer[max(0, idx - 2) : idx]
+        if any(tail2.endswith(n) for n in ("不", "未", "没", "禁", "否", "无法", "不能", "禁止", "不得", "无")):
+            start = idx + len(target)
+            continue
+        return True
+
+
 def _evaluate_single_assertion(
     spec: dict[str, Any],
     *,
@@ -67,17 +101,17 @@ def _evaluate_single_assertion(
 
     if kind == "contains":
         target = str(spec.get("value") or "")
-        if target and target in answer:
+        if target and _contains_affirmative_unnegated(target, answer):
             return True, None, f"包含「{target}」"
         return (
             False,
-            _verdict("fail", "structural", "R10", f"断言失败（{label}）：回答未包含「{target}」"),
+            _verdict("fail", "structural", "R10", f"断言失败（{label}）：回答未包含「{target}」或含否定语义"),
             label,
         )
 
     if kind == "contains_any":
         values = [str(v) for v in (spec.get("values") or []) if str(v)]
-        if any(v in answer for v in values):
+        if any(_contains_affirmative_unnegated(v, answer) for v in values):
             return True, None, f"命中关键字集合（{label}）"
         return (
             False,

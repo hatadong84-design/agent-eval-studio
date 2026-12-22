@@ -2703,11 +2703,11 @@ export interface GoldenAgreementResponse {
 }
 
 export interface GoldenRate {
-  value: number;
+  value: number | null;
   n: number;
   total: number;
-  ciLow: number;
-  ciHigh: number;
+  ciLow: number | null;
+  ciHigh: number | null;
 }
 
 export interface GoldenBinaryMetrics {

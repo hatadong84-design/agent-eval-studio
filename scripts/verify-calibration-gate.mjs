@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+/**
+ * Release gate for calibration summaries before atomic publish into `docs/calibration-summary.json`.
+ *
+ * Fails closed (non-zero exit, leaves `docs/` untouched) if ANY integrity invariant fails.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import process from 'node:process';
+
+const ROOT = process.cwd();
+const SECRET_PATTERNS = [
+  /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/,
+  /\bBearer\s+[A-Za-z0-9._-]{24,}\b/,
+  /\bghp_[A-Za-z0-9]{36}\b/,
+];
+
+function parseArgs(argv) {
+  const args = {
+    candidate: path.join(ROOT, 'reports/calibration/calibration-summary.candidate.json'),
+    dataset: path.join(ROOT, 'datasets/agent-eval-calibration-36.jsonl'),
+    out: path.join(ROOT, 'docs/calibration-summary.json'),
+    dryRun: false,
+    allowSameFamily: false,
+    maxParseErrors: 1,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--candidate' && argv[i + 1]) args.candidate = path.resolve(argv[++i]);
+    else if (a === '--dataset' && argv[i + 1]) args.dataset = path.resolve(argv[++i]);
+    else if (a === '--out' && argv[i + 1]) args.out = path.resolve(argv[++i]);
+    else if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--max-parse-errors' && argv[i + 1]) args.maxParseErrors = Number(argv[++i]);
+  }
+  return args;
+}
+
+export function validateCalibrationCandidate(data, { rawText = '', expectedDatasetHash = null, maxParseErrors = 1 } = {}) {
+  const errors = [];
+
+  if (!data || typeof data !== 'object') return ['candidate JSON is not an object'];
+  if (data.mode !== 'live') errors.push(`mode must be "live", got ${JSON.stringify(data.mode)}`);
+  if (data.metricsSuppressed === true) errors.push('metricsSuppressed must not be true');
+  if (data.blind !== true) errors.push(`blind must be true, got ${JSON.stringify(data.blind)}`);
+  if (data.selfJudge !== false) errors.push(`selfJudge must be false, got ${JSON.stringify(data.selfJudge)}`);
+  if (data.familySource !== 'explicit') {
+    errors.push(`familySource must be "explicit", got ${JSON.stringify(data.familySource)}`);
+  }
+  if (data.crossFamily !== true) {
+    errors.push(`crossFamily must be true (target=${data.targetFamily}, judge=${data.judgeFamily})`);
+  }
+
+  if (expectedDatasetHash && data.datasetHash !== expectedDatasetHash) {
+    errors.push(`datasetHash mismatch: candidate=${data.datasetHash}, expected=${expectedDatasetHash}`);
+  }
+
+  const models = Array.isArray(data.models) ? data.models : [];
+  if (models.length < 1) errors.push('models array must contain at least 1 model');
+
+  const uniqueCases = Number(data.uniqueCases || 0);
+  if (uniqueCases < 36) errors.push(`uniqueCases must be >= 36, got ${uniqueCases}`);
+
+  const tc = data.truthCounts || {};
+  if (Number(tc.pass || 0) < 18) errors.push(`truth.pass must be >= 18, got ${tc.pass}`);
+  if (Number(tc.unsupported || 0) < 6) errors.push(`truth.unsupported must be >= 6, got ${tc.unsupported}`);
+  if (Number(tc.fail || 0) < 12) errors.push(`truth.fail must be >= 12, got ${tc.fail}`);
+  if (Number(data.holdoutCount || 0) < 4) errors.push(`holdoutCount must be >= 4, got ${data.holdoutCount}`);
+
+  const parseErrorCount = Number(data.parseErrorCount || 0);
+  if (parseErrorCount > maxParseErrors) {
+    errors.push(`parseErrorCount (${parseErrorCount}) exceeds threshold (${maxParseErrors})`);
+  }
+
+  for (const m of models) {
+    const results = Array.isArray(m.results) ? m.results : [];
+    const seenSeq = new Set();
+    let liveTotal = 0;
+    let liveEmpty = 0;
+    for (const r of results) {
+      if (seenSeq.has(r.seq)) errors.push(`duplicate seq ${r.seq} in model ${m.model}`);
+      seenSeq.add(r.seq);
+      if (r.source === 'live_generation') {
+        liveTotal += 1;
+        if (!String(r.answer || '').trim()) liveEmpty += 1;
+      }
+      if (!r.judgePromptHash || r.judgePromptHash === 'mock') {
+        errors.push(`invalid judgePromptHash on ${m.model} Q${r.seq}`);
+      }
+      if (m.results && m.results.includes(r) && !r.routeReason) {
+        errors.push(`missing routeReason on ${m.model} Q${r.seq}`);
+      }
+    }
+    if (liveTotal < 24) errors.push(`model ${m.model} has only ${liveTotal} live_generation cases (<24)`);
+    if (liveEmpty > 0) errors.push(`model ${m.model} has ${liveEmpty} empty live answers`);
+  }
+
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.test(rawText)) {
+      errors.push(`secret pattern matched in candidate JSON (${pat})`);
+      break;
+    }
+  }
+
+  return errors;
+}
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (!fs.existsSync(args.candidate)) {
+    console.error(`GATE FAIL: candidate not found: ${args.candidate}`);
+    process.exit(1);
+  }
+  const rawText = fs.readFileSync(args.candidate, 'utf8');
+  let data;
+  try {
+    data = JSON.parse(rawText);
+  } catch (err) {
+    console.error(`GATE FAIL: invalid JSON: ${err.message}`);
+    process.exit(1);
+  }
+
+  let expectedDatasetHash = null;
+  if (fs.existsSync(args.dataset)) {
+    expectedDatasetHash = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(args.dataset))
+      .digest('hex')
+      .slice(0, 16);
+  }
+
+  const errors = validateCalibrationCandidate(data, {
+    rawText,
+    expectedDatasetHash,
+    maxParseErrors: args.maxParseErrors,
+  });
+
+  if (errors.length > 0) {
+    console.error('GATE FAIL:');
+    for (const e of errors) console.error(`  - ${e}`);
+    process.exit(1);
+  }
+
+  if (!args.dryRun) {
+    fs.mkdirSync(path.dirname(args.out), { recursive: true });
+    const tmpPath = `${args.out}.tmp-${process.pid}`;
+    fs.writeFileSync(tmpPath, rawText, 'utf8');
+    fs.renameSync(tmpPath, args.out);
+    console.log(`GATE PASS: atomically published -> ${path.relative(ROOT, args.out)}`);
+  } else {
+    console.log('GATE PASS (dry-run)');
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1]?.endsWith('verify-calibration-gate.mjs')) {
+  main();
+}

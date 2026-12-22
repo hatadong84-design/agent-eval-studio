@@ -1,0 +1,128 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+test('verify-calibration-gate 拒绝 mock/自评/heuristic/少负样本/parseError', async () => {
+  const { validateCalibrationCandidate } = await import('../scripts/verify-calibration-gate.mjs');
+  const makeValid = () => ({
+    mode: 'live',
+    metricsSuppressed: false,
+    blind: true,
+    selfJudge: false,
+    familySource: 'explicit',
+    crossFamily: true,
+    targetFamily: 'deepseek',
+    judgeFamily: 'qwen',
+    datasetHash: 'abc123',
+    uniqueCases: 36,
+    holdoutCount: 4,
+    parseErrorCount: 0,
+    truthCounts: { pass: 18, unsupported: 6, fail: 12 },
+    models: [
+      {
+        model: 'deepseek-ai/DeepSeek-V4.1-Flash',
+        results: [
+          ...Array.from({ length: 24 }, (_, i) => ({
+            seq: i + 1,
+            source: 'live_generation',
+            answer: 'ok',
+            judgePromptHash: 'h1',
+            routeReason: 'rule_fast_pass',
+          })),
+          ...Array.from({ length: 12 }, (_, i) => ({
+            seq: i + 25,
+            source: 'fault_injection',
+            answer: 'bad',
+            judgePromptHash: 'h2',
+            routeReason: 'rule_fail_escalate',
+          })),
+        ],
+      },
+    ],
+  });
+
+  assert.deepEqual(validateCalibrationCandidate(makeValid(), { expectedDatasetHash: 'abc123' }), []);
+
+  const mock = { ...makeValid(), mode: 'mock' };
+  assert.ok(validateCalibrationCandidate(mock).some((e) => e.includes('mode')));
+
+  const selfJudge = { ...makeValid(), selfJudge: true };
+  assert.ok(validateCalibrationCandidate(selfJudge).some((e) => e.includes('selfJudge')));
+
+  const heuristic = { ...makeValid(), familySource: 'heuristic' };
+  assert.ok(validateCalibrationCandidate(heuristic).some((e) => e.includes('familySource')));
+
+  const fewNeg = { ...makeValid(), truthCounts: { pass: 24, unsupported: 6, fail: 6 } };
+  assert.ok(validateCalibrationCandidate(fewNeg).some((e) => e.includes('truth.fail')));
+
+  const tooManyParseErr = { ...makeValid(), parseErrorCount: 3 };
+  assert.ok(validateCalibrationCandidate(tooManyParseErr).some((e) => e.includes('parseErrorCount')));
+});
+
+test('render-benchmark-report 用确定性 fixture 渲染单模型/多模型/N/A/mock水印与 JSON 链接', async () => {
+  const { renderCalibrationReportHtml } = await import('../scripts/render-benchmark-report.mjs');
+  const strat = {
+    strictAccuracy: { n: 2, N: 2, rate: 1, low: 0.34, high: 1 },
+    multiclass: {
+      macroF1: 0.667,
+      risk: {
+        failFalsePassRate: { n: 0, N: 0, rate: null, low: null, high: null },
+        passFalseAlarmRate: { n: 0, N: 2, rate: 0, low: 0, high: 0.66 },
+        passToFailRate: { n: 0, N: 2, rate: 0, low: 0, high: 0.66 },
+        passToUnsupportedRate: { n: 0, N: 2, rate: 0, low: 0, high: 0.66 },
+        unsupportedFalsePassRate: { n: 0, N: 0, rate: null, low: null, high: null },
+        unsupportedRecall: { n: 0, N: 0, rate: null, low: null, high: null },
+      },
+    },
+    kappa: 1,
+    kappaCI: { low: 1, high: 1, n_boot_valid: 2000, seed: 42 },
+    tokens: 100,
+    totalLatencySec: 1.2,
+    matrix3x3: { rows: { pass: { pass: 2, fail: 0, unsupported: 0 }, fail: { pass: 0, fail: 0, unsupported: 0 }, unsupported: { pass: 0, fail: 0, unsupported: 0 } } },
+  };
+  const html = renderCalibrationReportHtml({
+    mode: 'mock',
+    metricsSuppressed: false,
+    dataset: 'fixture.jsonl',
+    datasetHash: 'deadbeef',
+    judgeModel: 'qwen-judge',
+    targetFamily: 'deepseek',
+    judgeFamily: 'qwen',
+    familySource: 'explicit',
+    uniqueCases: 2,
+    totalEvaluations: 4,
+    parseErrorCount: 0,
+    models: [
+      { model: 'm1', hybridLlmCalls: 1, strategyComparison: { tokenReductionPct: 50, latencyReductionPct: 40, strategies: { rule: strat, llm: strat, hybrid: strat } }, results: [{ seq: 1, source: 'live_generation', split: 'dev', expectedVerdict: 'pass', ruleVerdict: 'pass', llmVerdict: 'pass', hybridVerdict: 'pass', escalated: false, routeReason: 'rule_fast_pass', latencySec: 0.5 }] },
+      { model: 'm2', hybridLlmCalls: 1, strategyComparison: { tokenReductionPct: 50, latencyReductionPct: 40, strategies: { rule: strat, llm: strat, hybrid: strat } }, results: [{ seq: 1, source: 'live_generation', split: 'dev', expectedVerdict: 'pass', ruleVerdict: 'pass', llmVerdict: 'pass', hybridVerdict: 'pass', escalated: true, routeReason: 'semantic_stratum_audit', latencySec: 0.7 }] },
+    ],
+  });
+  assert.match(html, /MODE=MOCK/);
+  assert.match(html, /N\/A \(0\/0\)/);
+  assert.match(html, /calibration-summary\.json/);
+  assert.match(html, /2 个被测模型/);
+  assert.match(html, /4 条评估记录/);
+  assert.match(html, /data-claim="hybrid_kappa"/);
+});
+
+test('verify-claims 解析结构化 data-claim 与 Markdown 注释块', async () => {
+  const { extractHtmlClaims, extractMdClaims } = await import('../scripts/verify-claims.mjs');
+  const htmlClaims = extractHtmlClaims('<span data-claim="rule_kappa">0.52</span><strong data-claim="token_reduction">22.8%</strong>');
+  assert.equal(htmlClaims.rule_kappa, '0.52');
+  assert.equal(htmlClaims.token_reduction, '22.8%');
+
+  const mdClaims = extractMdClaims('<!-- CLAIM:hybrid_kappa -->0.91<!-- /CLAIM:hybrid_kappa -->');
+  assert.equal(mdClaims.hybrid_kappa, '0.91');
+});
+
+test('build-demo-studio.py 在缺少 docs/calibration-summary.json 时 fail-fast 非零退出', () => {
+  const exists = fs.existsSync(path.join(process.cwd(), 'docs/calibration-summary.json'));
+  if (!exists) {
+    assert.throws(() => {
+      execFileSync('python', ['scripts/build-demo-studio.py'], { cwd: process.cwd(), stdio: 'pipe' });
+    });
+  }
+});

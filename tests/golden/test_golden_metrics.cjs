@@ -39,7 +39,11 @@ test('Wilson 区间给出 n/N 与 95% 边界', () => {
   const interval = wilsonInterval(17, 22);
   assert.ok(interval.low > 0.5 && interval.low < 0.6);
   assert.ok(interval.high > 0.85 && interval.high <= 1);
-  assert.deepEqual(wilsonInterval(0, 0), { low: 0, high: 0 });
+  assert.deepEqual(wilsonInterval(0, 0), { low: null, high: null });
+  const emptyRate = goldenRate(0, 0);
+  assert.equal(emptyRate.value, null);
+  assert.equal(emptyRate.ciLow, null);
+  assert.equal(emptyRate.ciHigh, null);
   const rate = goldenRate(17, 22);
   assert.equal(rate.n, 17);
   assert.equal(rate.total, 22);

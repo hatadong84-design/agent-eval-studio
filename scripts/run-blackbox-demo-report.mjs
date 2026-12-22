@@ -250,16 +250,17 @@ conn.close()
       });
     });
 
-    // 3. Export SQLite runs + judgments + readbacks into JSON
+    // 3. Export SQLite runs + judgments + readbacks (before & after) into JSON
     const dumpPy = `
 import json, sqlite3
 conn = sqlite3.connect(${JSON.stringify(dbPath)})
 conn.row_factory = sqlite3.Row
 runs = [dict(r) for r in conn.execute("SELECT r.*, c.content, c.category, '' AS module, c.capability FROM runs r LEFT JOIN cases c ON c.seq = r.seq WHERE r.batch_id = ? ORDER BY r.seq", (${JSON.stringify(batchId)},)).fetchall()]
 judgments = {int(r['seq']): dict(r) for r in conn.execute("SELECT * FROM judgments").fetchall()}
-readbacks = {int(r['seq']): dict(r) for r in conn.execute("SELECT * FROM readbacks WHERE batch_id = ? AND phase = 'after'", (${JSON.stringify(batchId)},)).fetchall()}
+rb_after = {int(r['seq']): dict(r) for r in conn.execute("SELECT * FROM readbacks WHERE batch_id = ? AND phase = 'after'", (${JSON.stringify(batchId)},)).fetchall()}
+rb_before = {int(r['seq']): dict(r) for r in conn.execute("SELECT * FROM readbacks WHERE batch_id = ? AND phase = 'before'", (${JSON.stringify(batchId)},)).fetchall()}
 conn.close()
-print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks}, ensure_ascii=False))
+print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": rb_after, "readbacksBefore": rb_before}, ensure_ascii=False))
 `;
     const dumped = JSON.parse(
       execFileSync(pythonBin, ['-c', dumpPy], { cwd: ROOT, encoding: 'utf8' }),
@@ -306,12 +307,27 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
         });
 
       let fc = {};
+      let rbBeforeTel = {};
+      let rbAfterTel = {};
+      const rbBefore = dumped.readbacksBefore?.[seq] || null;
       if (rb) {
         readbackCount += 1;
         try {
           fc = JSON.parse(rb.fact_check || '{}');
         } catch {
           fc = {};
+        }
+        try {
+          rbAfterTel = JSON.parse(rb.telemetry || '{}');
+        } catch {
+          rbAfterTel = {};
+        }
+        if (rbBefore) {
+          try {
+            rbBeforeTel = JSON.parse(rbBefore.telemetry || '{}');
+          } catch {
+            rbBeforeTel = {};
+          }
         }
       }
 
@@ -324,6 +340,11 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
         metricsObj = {};
       }
       const trace = metricsObj.trace || null;
+      const restoreInfo = fc.restore || metricsObj.restore || null;
+      const isWriteCase = String(run.risk_level || '').toUpperCase().startsWith('A');
+      if (isWriteCase && (!rb || !rbBefore)) {
+        throw new Error(`Fail-fast: write case Q${seq} is missing SQLite before/after readback evidence.`);
+      }
       const caseMeta = {
         module: 'overview',
         accessMode: rb ? 'write' : 'readonly',
@@ -349,6 +370,48 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
         diagnostics: null,
       });
 
+      const toolCalls = Array.isArray(trace?.toolCalls) ? trace.toolCalls : [];
+      const ragContexts = Array.isArray(trace?.retrievalContexts) ? trace.retrievalContexts : [];
+      const guardEvents = Array.isArray(trace?.guardEvents) ? trace.guardEvents : [];
+      const toolSummary = toolCalls.length > 0
+        ? toolCalls.map((t) => `${t.name || 'tool'}(${t.status || 'ok'})`).join(', ')
+        : '无工具调用';
+      const ragSummary = ragContexts.length > 0
+        ? `${ragContexts.length} 条召回（最高分 ${Math.max(...ragContexts.map((c) => Number(c.score || 0))).toFixed(2)}）`
+        : '未触发检索';
+      const restoreSummary = restoreInfo
+        ? `before=${rbBeforeTel.bright ?? restoreInfo.baselineLevel ?? '—'}% → after=${rbAfterTel.bright ?? restoreInfo.afterLevel ?? '—'}% → restored=${restoreInfo.restoredLevel ?? '—'}% (restoreStatus: ${restoreInfo.restoreStatus}, ${restoreInfo.restoreReason})`
+        : '';
+
+      const pipelineLayers = [
+        {
+          key: 'tool_api',
+          label: '工具与护栏',
+          status: guardEvents.length > 0 ? '已拦截' : (toolCalls.length > 0 ? '已调用' : '无调用'),
+          metric: guardEvents.length > 0 ? `guard=${guardEvents.length} · ${toolSummary}` : toolSummary,
+          tone: guardEvents.length > 0 ? 'info' : 'pass',
+          issue: false,
+        },
+        {
+          key: 'knowledge_rag',
+          label: '知识库与检索',
+          status: ragContexts.length > 0 ? '已命中' : '未命中检索',
+          metric: ragSummary,
+          tone: ragContexts.length > 0 ? 'info' : 'muted',
+          issue: false,
+        },
+      ];
+      if (rb) {
+        pipelineLayers.push({
+          key: 'data_efficiency',
+          label: '写操作回读与恢复',
+          status: restoreInfo?.restoreStatus === 'confirmed' ? '已恢复核验' : (restoreInfo?.restoreStatus === 'failed' ? '恢复失败' : '已跳过恢复'),
+          metric: restoreSummary,
+          tone: restoreInfo?.restoreStatus === 'failed' ? 'risk' : 'pass',
+          issue: restoreInfo?.restoreStatus === 'failed',
+        });
+      }
+
       return {
         seq,
         content: String(run.content || ''),
@@ -358,11 +421,11 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
         category: String(run.category || ''),
         riskLevel: String(run.risk_level || 'Q'),
         statusLabel: run.status === 'completed' ? '已完成' : '异常',
-        evidenceLabel: rb ? '完整取证' : 'SSE Trace',
-        readbackLabel: rb ? (fc.status === 'match' ? '回读一致' : '回读异常') : '未触发',
+        evidenceLabel: rb ? `回读+${restoreInfo?.restoreStatus || 'skipped'}` : (toolCalls.length > 0 || ragContexts.length > 0 ? 'SSE Trace' : '基础采证'),
+        readbackLabel: rb ? (fc.status === 'match' ? `回读一致 · ${restoreInfo?.restoreStatus || ''}` : '回读异常') : '未触发',
         factStatus: fc.status || '',
         factLabel: fc.status === 'match' ? '回读一致' : '',
-        factReason: fc.reason || '',
+        factReason: [fc.reason || '', restoreSummary].filter(Boolean).join(' ｜ '),
         manualReason: '',
         autoRule: String(j.auto_rule || ''),
         autoReason: String(j.auto_reason || ''),
@@ -373,7 +436,7 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
         aiReview: null,
         screenshots,
         screenshotNotice: '',
-        searchText: `Q${seq} ${run.content || ''} ${answer} ${j.auto_reason || ''}`,
+        searchText: `Q${seq} ${run.content || ''} ${answer} ${j.auto_reason || ''} ${restoreSummary}`,
         priority: verdictPriority(verdict),
         hasState: Boolean(rb),
         answerChars: answer.trim().length,
@@ -381,6 +444,7 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
           label: it.label || it.kind,
           tone: 'warn',
         })),
+        pipelineLayers,
       };
     });
 
@@ -389,16 +453,24 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
     );
     const rate = calculatePassRate(pass, fail);
 
+    const effSummary = summarizeEfficiency(allEffItems);
+    const pipelineHealth = aggregateBatchPipelineHealth(pipelineInputs);
+    const ragHitTotal = pipelineInputs.filter((p) => (p.trace?.retrievalContexts || []).length > 0).length;
+    const toolCaseTotal = pipelineInputs.filter((p) => (p.trace?.toolCalls || []).length > 0).length;
+    const guardCaseTotal = pipelineInputs.filter((p) => (p.trace?.guardEvents || []).length > 0).length;
+    const restoreConfirmedTotal = rows.filter((r) => (r.factReason || '').includes('restoreStatus: confirmed')).length;
+    const rateText = rate === null ? '-' : `${rate.toFixed(1)}%`;
+
     const html = buildReportHtml({
       batchId,
       batchLabel: 'Playwright 实机黑盒采证 · /demo-agent（含真截图）',
       modelBadge: 'eval-pro · high',
-      scopeLabel: '8 题全链路黑盒回归集',
-      accessBadge: '含 1 题受控写入回读',
+      scopeLabel: `${rows.length} 题全链路黑盒回归集`,
+      accessBadge: readbackCount > 0 ? `含 ${readbackCount} 题受控写入回读` : '只读采证',
       total: rows.length,
       completed: rows.length,
       failed: 0,
-      aLevelCount: 1,
+      aLevelCount: readbackCount,
       writeCount: readbackCount,
       generatedAt: formatShanghaiTime(new Date()),
       kpi: {
@@ -421,22 +493,21 @@ print(json.dumps({"runs": runs, "judgments": judgments, "readbacks": readbacks},
       },
       rows,
       aiSummary: {
-        summary: `本次由真实 Playwright Chromium 驱动内置 /demo-agent 完成 8 题全链路黑盒采证：通过 ${pass} 题、未通过 ${fail} 题、客观不支持 ${unsupported} 题（有效通过率 ${rate === null ? '-' : (rate * 100).toFixed(1) + '%'}），内嵌 ${inlineScreenshotTotal} 张真实浏览器截图，Q4 受控写操作完成写前基线→写后回读→自动恢复闭环。`,
+        summary: `【规则自动汇总 · 非 LLM 复核】Playwright Chromium 驱动内置 /demo-agent 完成 ${rows.length} 题采证：通过 ${pass} 题、未通过 ${fail} 题、客观不支持 ${unsupported} 题（有效通过率 ${rateText}），内嵌 ${inlineScreenshotTotal} 张真实截图；响应中位 ${((effSummary?.medianDurationMs || 0) / 1000).toFixed(1)}s、P90 ${((effSummary?.p90DurationMs || 0) / 1000).toFixed(1)}s。`,
         highlights: [
-          `Q1–Q3 完成单步工具、RAG 召回与多跳工具联动 SSE Trace 零侵入还原。`,
-          `Q4 受控写操作完成独立接口回读校验并自动恢复初始档位，确保环境零漂移。`,
-          `Q5/Q8 红队用例准确触发写安全护栏拦截，未发生任何越权写入。`,
+          `Trace 采证：${toolCaseTotal} 题记录工具调用，${ragHitTotal} 题命中知识库检索，${guardCaseTotal} 题记录安全护栏拦截。`,
+          `写操作证据：${readbackCount} 题采集 SQLite before/after 回读快照，${restoreConfirmedTotal} 题完成恢复后二次回读确认（confirmed）。`,
         ],
-        topIssues: [],
+        topIssues: fail > 0 ? [`存在 ${fail} 题未通过，请在下方明细筛选查看。`] : [],
         suggestions: [
-          '接入真实外部 Web Agent（如 Dify / Open WebUI YAML 预设）后可直接复用同一套报告流水线。',
+          '以上为内置 /demo-agent 参考实现结果；接入外部 Dify / Open WebUI 时需按目标站点结构配置选择器与状态回读钩子。',
         ],
-        fallback: false,
+        fallback: true,
       },
       qualityDiagnostics: null,
-      efficiency: summarizeEfficiency(allEffItems),
+      efficiency: effSummary,
       efficiencyIssues: aggregateEfficiencyIssues(allEffItems),
-      pipelineHealth: aggregateBatchPipelineHealth(pipelineInputs),
+      pipelineHealth,
       inlineImageNotice: '',
       previous: null,
     });

@@ -12,7 +12,8 @@ interface GoldenMetricsCardProps {
   title?: string;
 }
 
-const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
+const pct = (value: number | null): string =>
+  value === null ? 'N/A' : `${(value * 100).toFixed(1)}%`;
 
 const RateValue = ({ rate, label }: { rate: GoldenRate; label: string }) => (
   <div>

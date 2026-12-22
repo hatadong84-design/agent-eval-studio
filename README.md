@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.4.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.5.0-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Interactive Studio](https://hatadong84-design.github.io/agent-eval-studio/) · [Architecture](./ARCHITECTURE.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
@@ -12,19 +12,32 @@
 ![Agent Eval Studio Offline Report Preview](./docs/assets/eval-report.png)
 
 > **Live Zero-CDN Artifacts**:
-> - [Playwright Real Black-Box Report (`docs/production-report-demo.html`)](https://hatadong84-design.github.io/agent-eval-studio/production-report-demo.html) — 8 inline real Chromium screenshots, SSE trace, Q4 write readback/restore.
-> - [3-Strategy Golden Calibration Benchmark (`docs/benchmark-live.html`)](https://hatadong84-design.github.io/agent-eval-studio/benchmark-live.html) — Real API (`rule` vs `llm` vs `hybrid` on 24 stratified cases).
-> - [Interactive Showcase (`docs/index.html`)](https://hatadong84-design.github.io/agent-eval-studio/) — `vs Promptfoo / Langfuse / DeepEval` workbench.
+> - [Playwright Real Black-Box Report (`docs/production-report-demo.html`)](https://hatadong84-design.github.io/agent-eval-studio/production-report-demo.html) — 8 inline real Chromium screenshots, SSE trace, SQLite readback & verified restore (`restoreStatus: confirmed`).
+> - [36-Case Cross-Family Blind Calibration (`docs/benchmark-live.html`)](https://hatadong84-design.github.io/agent-eval-studio/benchmark-live.html) — Real API (`rule` vs `llm` vs `hybrid`, zero label leakage, raw JSON published at [`docs/calibration-summary.json`](./docs/calibration-summary.json)).
+> - [Interactive Showcase (`docs/index.html`)](https://hatadong84-design.github.io/agent-eval-studio/) — 4-screen plain-language walkthrough with 3-step live demo & Lightbox.
 
-### Measured Hybrid Judging Benchmark (Real API · 24-Case Golden Set)
+### Measured Cross-Family Blind Smoke Calibration (Real API · 36-Case Dual-Track Set)
 
-Measured on `datasets/agent-eval-benchmark-24.jsonl` (target: `deepseek-ai/DeepSeek-V4.1-Flash`, judge: `deepseek-ai/DeepSeek-V3`, `2026-12-22 05:17 UTC`).
+Measured on `datasets/agent-eval-calibration-36.jsonl` (`24` live + `12` near-miss `fault_injection` negatives, `8 dev / 4 holdout`, `datasetHash: e7fd1083ef818337`, `judgePromptVersion: blind-v2.0`, `parseErrors: 0`).
+- **Target Model**: `<!-- CLAIM:target_model -->deepseek-ai/DeepSeek-V4.1-Flash<!-- /CLAIM:target_model -->` (`family: deepseek`, explicit)
+- **Judge Model**: `<!-- CLAIM:judge_model -->Qwen/Qwen2.5-72B-Instruct<!-- /CLAIM:judge_model -->` (`family: qwen`, explicit, `crossFamily: true`, `selfJudge: false`)
+- **Cases**: `<!-- CLAIM:unique_cases -->36<!-- /CLAIM:unique_cases -->` (`18 pass` / `12 fail` / `6 unsupported`)
 
-| Strategy | Accuracy (Wilson 95% CI) | Cohen's κ | FNR | Tokens | Latency | LLM Calls |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `rule` (YAML Assertions) | 75.0% `[55.1%, 88.0%]` | `0.52` | 22.2% (4/18) | `0` | `0.02s` | `0 / 24` |
-| `llm` (Pure LLM-as-a-Judge) | 100.0% `[86.2%, 100.0%]` | `1.00` | 0.0% (0/18) | `6,331` | `55.43s` | `24 / 24` |
-| **`hybrid` (Rule → LLM)** | **100.0%** `[86.2%, 100.0%]` | **`1.00`** | **0.0%** (0/18) | **`4,886` (-22.8%)** | **`36.89s` (-33.4%)** | **`16 / 24`** |
+| Strategy | Strict 3-Class (Wilson 95% CI) | Binary `pass/fail` (N=30) | Macro-F1 | Cohen's κ (95% Boot CI) | Fail False-Pass | Pass False-Alarm | Unsupported False-Pass | Tokens | Latency | LLM Calls |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `rule` (YAML Assertions) | `<!-- CLAIM:rule_acc -->28/36 (77.8%)<!-- /CLAIM:rule_acc -->` `[61.9%, 88.3%]` | `24/30 (80.0%)` | `0.78` | `<!-- CLAIM:rule_kappa -->0.63<!-- /CLAIM:rule_kappa -->` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.018s` | `0 / 36` |
+| `llm` (Blind Cross-Family) | `30/36 (83.3%)` `[68.1%, 92.1%]` | **`30/30 (100.0%)`** | `0.93` | `0.70` `[0.70, 0.70]` | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
+| **`hybrid` (Rule → LLM)** | `<!-- CLAIM:hybrid_acc -->28/36 (77.8%)<!-- /CLAIM:hybrid_acc -->` `[61.9%, 88.3%]` | `28/30 (93.3%)` | `0.86` | `<!-- CLAIM:hybrid_kappa -->0.59<!-- /CLAIM:hybrid_kappa -->` `[0.43, 0.70]` | `2/12 (16.7%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | **`7,751`** (`-<!-- CLAIM:token_reduction -->25.1%<!-- /CLAIM:token_reduction -->`) | **`43.96s`** (`-<!-- CLAIM:latency_reduction -->25.0%<!-- /CLAIM:latency_reduction -->`) | **`25 / 36`** |
+
+> **Honest Scope Note**: This is a 36-case *smoke calibration* (not a full generalization benchmark). Removing label leakage immediately revealed a real engineering insight: while cross-family `Qwen2.5-72B-Instruct` achieved `30/30` on binary `pass/fail`, it classified **all `6/6` honest `unsupported` refusals as `pass`**. Because Hybrid currently routes `boundary_refusal` cases to the LLM, it lost Rule's `4/6` `unsupported` recall while eliminating all `3/18` false alarms and saving **25.1% tokens / 25.0% latency** (real API usage, `tokenEstimated: false`).
+
+---
+
+## Scope & Transparency
+
+- **Write-Rollback Verification**: pre-write snapshot, independent post-write readback (`fact_check`), and `try/finally` auto-restore with post-restore verification (`restoreStatus: confirmed`) are implemented and end-to-end verified on the built-in `MockDemoAdapter` (`/demo-agent` sandbox). External Web adapters require custom `read_target_state` / `restore_target_state` hooks.
+- **Dify & Open WebUI Presets**: [`dify.yaml`](./runner/adapters/presets/dify.yaml) and [`open-webui.yaml`](./runner/adapters/presets/open-webui.yaml) SSE mappers are verified against sanitized fixture payloads (`event_mapper` spy + end-to-end parsing tests). Live deployments may require selector tuning.
+- **Demo Report Summaries**: `docs/production-report-demo.html` displays a dynamic **rule-based summary (not LLM review)** alongside real Playwright screenshots and SQLite readback evidence.
 
 ---
 
@@ -180,8 +193,9 @@ python runner/run.py run --batch-id my-batch --db ./reports/batch.db
 ```bash
 npm run check:hygiene                                  # Secret & private-URL hygiene gate
 npm run type:check                                     # TypeScript checks (server & client)
-npm test                                               # Node unit tests (84 cases)
-python -m pytest runner/tests/test_runner_core.py -v   # Python runner tests (11 cases)
+npm test                                               # Node unit tests (88 cases)
+python -m pytest runner/tests/test_runner_core.py -v   # Python runner tests (28 cases)
+node scripts/verify-claims.mjs                         # Structured claims consistency check
 ```
 
 ---
@@ -203,8 +217,10 @@ python runner/scripts/run_benchmark_experiment.py
 
 - [x] `v0.2.0` — Open-source hygiene gate, JSONL/CSV/YAML dataset IO, declarative assertion engine, MIT license, CI workflow, Docker Compose.
 - [x] `v0.3.0` — Fixed headless `openai_api` trace preservation & `answer_sec` latency conversion, zero-DB CLI (`runner eval`), GitHub Pages `[Demo Sample]` reports & preview screenshots, CI CLI smoke test & Docker build check, `CHANGELOG.md`.
-- [ ] `v0.3.1` — Publish real multi-model benchmark & Golden-Set Cohen's Kappa numbers.
-- [ ] `v0.4.0` — Full English UI i18n and additional community Web Agent adapters.
+- [x] `v0.3.1` — Zero-install `demo-studio.html` interactive console, `start.bat`/`start.sh` launchers, browser adapter guard in `runner eval`.
+- [x] `v0.4.0` — Initial calibration pipeline, `docs/production-report-demo.html`, `ARCHITECTURE.md`, 4-screen showcase.
+- [x] `v0.5.0` — Removed label leakage, cross-family blind 36-case Smoke Calibration (`docs/calibration-summary.json` published atomically via `verify-calibration-gate.mjs`), verified `try/finally` write-restore, real Dify/Open WebUI SSE mapper fixtures, `verify-claims.mjs`, fixed `10000.0%` rate bug, `requirements-mock.txt`.
+- [ ] `v0.6.0` — Explicit `unsupported` refusal rubric + decoupled Hybrid routing, community Web Agent adapters.
 
 ---
 

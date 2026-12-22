@@ -2,6 +2,32 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.5.0] - 2026-12-22
+
+### Added
+- **Strictly Blind Cross-Family 36-Case Calibration (`datasets/agent-eval-calibration-36.jsonl`)**:
+  - 24 `live_generation` + 12 near-miss `fault_injection` negatives (`8 dev / 4 holdout`, `expectedVerdict: "fail"`), fixed Q3 wording (`三个数字` → `五个数字`).
+  - Published reproducible raw JSON at `docs/calibration-summary.json` (`judgePromptVersion: blind-v2.0`, `datasetHash: e7fd1083ef818337`, `crossFamily: true`, `selfJudge: false`, `parseErrors: 0`).
+  - **Real API results** (`deepseek-ai/DeepSeek-V4.1-Flash` judged by `Qwen/Qwen2.5-72B-Instruct`):
+    - `rule`: `28/36 (77.8%)`, binary `24/30 (80.0%)`, Macro-F1 `0.78`, `κ=0.63` `[0.40, 0.86]`, `0.018s` (measured, not hardcoded).
+    - `llm`: `30/36 (83.3%)`, binary **`30/30 (100.0%)`**, Macro-F1 `0.93`, `κ=0.70`, `10,351` tokens, `58.64s` — surfaced that `Qwen2.5-72B-Instruct` classified all `6/6` honest `unsupported` refusals as `pass`.
+    - `hybrid`: `28/36 (77.8%)`, binary `28/30 (93.3%)`, Macro-F1 `0.86`, `κ=0.59` `[0.43, 0.70]`, `7,751` tokens (**-25.1%**), `43.96s` (**-25.0%**), `25/36` LLM calls, eliminated all `3/18` Rule false alarms.
+- **Release & Consistency Gates**:
+  - Added `scripts/verify-calibration-gate.mjs` (validates blind/cross-family/datasetHash/negatives/holdout/parseErrors/secrets before atomically publishing `docs/calibration-summary.json`).
+  - Added `scripts/verify-claims.mjs` (validates structured `data-claim` / `<!-- CLAIM:... -->` blocks against `docs/calibration-summary.json`; wired into `.github/workflows/pages.yml`).
+- **Lightweight Onboarding**:
+  - Added `runner/requirements-mock.txt` (`PyYAML>=6.0.1`); `start.bat` prompts `Y/n` before installing minimal mock deps.
+- **Real SSE Adapter Mapping & Verified Write-Restore**:
+  - Wired `event_mapper=adapter.parse_sse_event` in `runner/core/executor.py` with Dify (`message`/`agent_message`/`message_end` `retriever_resources`) and Open WebUI/OpenAI nested `choices[0].delta.content` fixture tests.
+  - Hardened write rollback inside `try/finally` with business-field diffing, up to 3 retries, post-restore readback check (`restoreStatus: confirmed | failed | skipped`), and fail-stop halting.
+- **Tests**: expanded to **88 Node tests** and **28 Python tests**.
+
+### Fixed
+- **Label leakage removed**: deleted `Expected category hint: {expected_verdict}` from `_llm_judge_one`, isolated mock calibration outputs to `calibration-mock-summary.json` (`metricsSuppressed: true`).
+- **`10000.0%` pass-rate bug**: removed extra `* 100` on `calculatePassRate()` in `scripts/run-blackbox-demo-report.mjs`, replaced hardcoded "AI summary" with dynamic rule-based summary, and required real SQLite `readbacks` for write cases.
+- **Zero-denominator handling**: `wilson_ci_95(0, 0)` now returns `None`/`null` (rendered as `N/A`) across both Python and TypeScript.
+- **Chinese negation rules**: `_contains_affirmative_unnegated()` handles single negation (`不可以上线`) and double negation (`不是不可以`).
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

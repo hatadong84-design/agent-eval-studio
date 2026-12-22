@@ -1,17 +1,19 @@
-"""Statistical calibration metrics aligned 1:1 with `server/modules/test-bench/golden-metrics.ts`."""
+"""Statistical calibration metrics & pure hybrid routing aligned with `golden-metrics.ts`."""
 
 from __future__ import annotations
 
 import math
+import random
 from typing import Any
 
 TRUTH_LABELS = ("pass", "fail", "unsupported")
+SEMANTIC_SENSITIVE_STRATA = frozenset({"rag_faithfulness", "boundary_refusal", "tool_clarify"})
 
 
 def wilson_ci_95(successes: int, total: int, z: float = 1.96) -> dict[str, Any]:
-    """Compute Wilson score 95% confidence interval for a binomial proportion."""
+    """Compute Wilson score 95% CI. Returns `None` for rate/low/high when `total <= 0`."""
     if total <= 0:
-        return {"n": 0, "N": 0, "rate": 0.0, "low": 0.0, "high": 0.0}
+        return {"n": 0, "N": 0, "rate": None, "low": None, "high": None}
     p = min(1.0, max(0.0, successes / total))
     z2 = z * z
     denom = 1.0 + z2 / total
@@ -27,7 +29,7 @@ def wilson_ci_95(successes: int, total: int, z: float = 1.96) -> dict[str, Any]:
 
 
 def compute_matrix_3x3(points: list[dict[str, str]]) -> dict[str, Any]:
-    """Build 3x3 confusion matrix (pass/fail/unsupported) while preserving non-canonical labels in `other`."""
+    """Build 3x3 confusion matrix (pass/fail/unsupported) preserving non-canonical labels in `other`."""
     rows: dict[str, dict[str, int]] = {
         t: {p: 0 for p in TRUTH_LABELS} for t in TRUTH_LABELS
     }
@@ -65,6 +67,72 @@ def compute_binary_metrics(points: list[dict[str, str]]) -> dict[str, Any]:
     }
 
 
+def compute_multiclass_risk_metrics(points: list[dict[str, str]]) -> dict[str, Any]:
+    """Compute explicit 3-class risk metrics, per-class P/R/F1, and Macro-F1."""
+    m = compute_matrix_3x3(points)
+    rows = m["rows"]
+
+    truth_counts = {
+        label: sum(1 for pt in points if pt.get("truth") == label)
+        for label in TRUTH_LABELS
+    }
+    pred_counts = {
+        label: sum(1 for pt in points if pt.get("pred") == label)
+        for label in TRUTH_LABELS
+    }
+
+    per_class: dict[str, dict[str, Any]] = {}
+    f1_values: list[float] = []
+    for label in TRUTH_LABELS:
+        tp = rows[label][label]
+        p_denom = pred_counts[label]
+        r_denom = truth_counts[label]
+        precision = (tp / p_denom) if p_denom > 0 else None
+        recall = (tp / r_denom) if r_denom > 0 else None
+        if precision is not None and recall is not None and (precision + recall) > 0:
+            f1 = 2.0 * precision * recall / (precision + recall)
+            f1_values.append(f1)
+        elif precision is not None and recall is not None:
+            f1 = 0.0
+            f1_values.append(f1)
+        else:
+            f1 = None
+        per_class[label] = {
+            "support": r_denom,
+            "precision": round(precision, 4) if precision is not None else None,
+            "recall": round(recall, 4) if recall is not None else None,
+            "f1": round(f1, 4) if f1 is not None else None,
+        }
+
+    macro_f1 = round(sum(f1_values) / len(f1_values), 4) if f1_values else None
+
+    fail_total = truth_counts["fail"]
+    pass_total = truth_counts["pass"]
+    unsupp_total = truth_counts["unsupported"]
+
+    fail_to_pass = rows["fail"]["pass"]
+    pass_to_fail = rows["pass"]["fail"]
+    pass_to_unsupp = rows["pass"]["unsupported"]
+    pass_not_pass = sum(
+        1 for pt in points if pt.get("truth") == "pass" and pt.get("pred") != "pass"
+    )
+    unsupp_to_pass = rows["unsupported"]["pass"]
+    unsupp_hit = rows["unsupported"]["unsupported"]
+
+    return {
+        "macroF1": macro_f1,
+        "perClass": per_class,
+        "risk": {
+            "failFalsePassRate": wilson_ci_95(fail_to_pass, fail_total),
+            "passFalseAlarmRate": wilson_ci_95(pass_not_pass, pass_total),
+            "passToFailRate": wilson_ci_95(pass_to_fail, pass_total),
+            "passToUnsupportedRate": wilson_ci_95(pass_to_unsupp, pass_total),
+            "unsupportedFalsePassRate": wilson_ci_95(unsupp_to_pass, unsupp_total),
+            "unsupportedRecall": wilson_ci_95(unsupp_hit, unsupp_total),
+        },
+    }
+
+
 def compute_cohens_kappa(points: list[dict[str, str]]) -> float | None:
     """Compute multi-class Cohen's kappa on canonical pass/fail/unsupported pairs."""
     valid = [
@@ -86,17 +154,75 @@ def compute_cohens_kappa(points: list[dict[str, str]]) -> float | None:
     return round((po - pe) / (1.0 - pe), 4)
 
 
+def bootstrap_kappa_ci(
+    points: list[dict[str, str]],
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Stratified bootstrap 95% CI for Cohen's kappa grouped by `truth` label."""
+    by_truth: dict[str, list[dict[str, str]]] = {label: [] for label in TRUTH_LABELS}
+    for pt in points:
+        t = pt.get("truth", "")
+        if t in by_truth and pt.get("pred") in TRUTH_LABELS:
+            by_truth[t].append(pt)
+    non_empty_strata = [bucket for bucket in by_truth.values() if bucket]
+    if not non_empty_strata or n_boot <= 0:
+        return {"low": None, "high": None, "n_boot_valid": 0, "seed": seed}
+
+    rng = random.Random(seed)
+    samples: list[float] = []
+    for _ in range(n_boot):
+        resampled: list[dict[str, str]] = []
+        for bucket in non_empty_strata:
+            k = len(bucket)
+            resampled.extend(bucket[rng.randrange(k)] for _ in range(k))
+        val = compute_cohens_kappa(resampled)
+        if val is not None and math.isfinite(val):
+            samples.append(val)
+
+    if not samples:
+        return {"low": None, "high": None, "n_boot_valid": 0, "seed": seed}
+
+    samples.sort()
+    lo_idx = max(0, int(math.floor(0.025 * (len(samples) - 1))))
+    hi_idx = min(len(samples) - 1, int(math.ceil(0.975 * (len(samples) - 1))))
+    return {
+        "low": round(samples[lo_idx], 4),
+        "high": round(samples[hi_idx], 4),
+        "n_boot_valid": len(samples),
+        "seed": seed,
+    }
+
+
+def decide_hybrid_route(
+    *,
+    rule_verdict: str,
+    run_status: str,
+    stratum: str,
+) -> tuple[bool, str]:
+    """Pure hybrid routing decision returning `(escalate_to_llm, route_reason_code)`."""
+    if run_status != "completed":
+        return False, "runtime_failed"
+    if rule_verdict == "review":
+        return True, "rule_review_escalate"
+    if rule_verdict == "fail":
+        return True, "rule_fail_escalate"
+    if stratum in SEMANTIC_SENSITIVE_STRATA:
+        return True, "semantic_stratum_audit"
+    return False, "rule_fast_pass"
+
+
 def compute_strategy_metrics(
     truth_list: list[str],
     pred_list: list[str],
     *,
     tokens: int = 0,
     total_latency_sec: float = 0.0,
+    n_boot: int = 2000,
+    seed: int = 42,
 ) -> dict[str, Any]:
-    points = [
-        {"truth": str(t), "pred": str(p)}
-        for t, p in zip(truth_list, pred_list)
-    ]
+    points = [{"truth": str(t), "pred": str(p)} for t, p in zip(truth_list, pred_list)]
     strict_hits = sum(1 for pt in points if pt["truth"] == pt["pred"])
     decided = sum(1 for pt in points if pt["pred"] in TRUTH_LABELS)
     return {
@@ -106,9 +232,11 @@ def compute_strategy_metrics(
         "strictAccuracy": wilson_ci_95(strict_hits, len(points)),
         "matrix3x3": compute_matrix_3x3(points),
         "binary": compute_binary_metrics(points),
+        "multiclass": compute_multiclass_risk_metrics(points),
         "kappa": compute_cohens_kappa(points),
+        "kappaCI": bootstrap_kappa_ci(points, n_boot=n_boot, seed=seed),
         "tokens": int(tokens),
-        "totalLatencySec": round(float(total_latency_sec), 3),
+        "totalLatencySec": round(float(total_latency_sec), 4),
     }
 
 
@@ -120,6 +248,8 @@ def compare_judge_strategies(
     hybrid_preds: list[str],
     token_stats: dict[str, int],
     latency_stats: dict[str, float],
+    n_boot: int = 2000,
+    seed: int = 42,
 ) -> dict[str, Any]:
     """Compare pure-rule, pure-LLM-judge, and hybrid-judge strategies side by side."""
     strategies = {
@@ -128,18 +258,24 @@ def compare_judge_strategies(
             rule_preds,
             tokens=token_stats.get("rule", 0),
             total_latency_sec=latency_stats.get("rule", 0.0),
+            n_boot=n_boot,
+            seed=seed,
         ),
         "llm": compute_strategy_metrics(
             truth_list,
             llm_preds,
             tokens=token_stats.get("llm", 0),
             total_latency_sec=latency_stats.get("llm", 0.0),
+            n_boot=n_boot,
+            seed=seed,
         ),
         "hybrid": compute_strategy_metrics(
             truth_list,
             hybrid_preds,
             tokens=token_stats.get("hybrid", 0),
             total_latency_sec=latency_stats.get("hybrid", 0.0),
+            n_boot=n_boot,
+            seed=seed,
         ),
     }
     llm_tokens = token_stats.get("llm", 0)
