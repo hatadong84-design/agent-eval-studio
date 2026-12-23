@@ -58,7 +58,7 @@ test('verify-calibration-gate 拒绝 mock/自评/heuristic/少负样本/parseErr
   const fewNeg = { ...makeValid(), truthCounts: { pass: 24, unsupported: 6, fail: 6 } };
   assert.ok(validateCalibrationCandidate(fewNeg).some((e) => e.includes('truth.fail')));
 
-  const tooManyParseErr = { ...makeValid(), parseErrorCount: 3 };
+  const tooManyParseErr = { ...makeValid(), parseErrorCount: 1 };
   assert.ok(validateCalibrationCandidate(tooManyParseErr).some((e) => e.includes('parseErrorCount')));
 });
 
@@ -171,4 +171,51 @@ test('render-benchmark-report 对退化 kappaCI 显式渲染 degenerate 而非�
   });
   assert.doesNotMatch(html, /\[0\.70, 0\.70\]/);
   assert.match(html, /degenerate/);
+});
+
+test('render-benchmark-report 与 verify-claims 覆盖 llm_acc/llm_kappa 与新路由标签', async () => {
+  const { renderCalibrationReportHtml } = await import('../scripts/render-benchmark-report.mjs');
+  const { buildExpectedClaims } = await import('../scripts/verify-claims.mjs');
+  const strat = {
+    strictAccuracy: { n: 30, N: 36, rate: 0.8333, low: 0.6811, high: 0.9213 },
+    multiclass: { macroF1: 0.9, risk: {} },
+    kappa: 0.72,
+    kappaCI: { low: 0.5, high: 0.9, n_boot_valid: 2000, seed: 42, degenerate: false },
+    tokens: 1000,
+    totalLatencySec: 10,
+    matrix3x3: { rows: { pass: { pass: 18, fail: 0, unsupported: 0 }, fail: { pass: 0, fail: 12, unsupported: 0 }, unsupported: { pass: 6, fail: 0, unsupported: 0 } } },
+  };
+  const cal = {
+    mode: 'live',
+    metricsSuppressed: false,
+    dataset: 'fixture.jsonl',
+    judgeModel: 'qwen-judge',
+    targetFamily: 'deepseek',
+    judgeFamily: 'qwen',
+    familySource: 'explicit',
+    uniqueCases: 36,
+    totalEvaluations: 36,
+    parseErrorCount: 0,
+    models: [
+      {
+        model: 'm1',
+        hybridLlmCalls: 23,
+        strategyComparison: { tokenReductionPct: 30.2, latencyReductionPct: 29.8, strategies: { rule: strat, llm: strat, hybrid: strat } },
+        results: [
+          { seq: 1, source: 'live_generation', split: 'dev', expectedVerdict: 'unsupported', ruleVerdict: 'unsupported', llmVerdict: 'unsupported', hybridVerdict: 'unsupported', escalated: false, routeReason: 'rule_unsupported_fast', latencySec: 0.5 },
+          { seq: 2, source: 'live_generation', split: 'dev', expectedVerdict: 'fail', ruleVerdict: 'unsupported', llmVerdict: 'fail', hybridVerdict: 'fail', escalated: true, routeReason: 'hedged_fabrication_escalate', latencySec: 0.5 },
+        ],
+      },
+    ],
+  };
+  const html = renderCalibrationReportHtml(cal);
+  assert.match(html, /data-claim="llm_acc"/);
+  assert.match(html, /data-claim="llm_kappa"/);
+  assert.match(html, /规则识别客观不支持（免调 LLM）/);
+  assert.match(html, /命中免责\+估算数值风险，升级 LLM 复核/);
+
+  const claims = buildExpectedClaims(cal);
+  assert.equal(Object.keys(claims).length, 11);
+  assert.equal(claims.llm_acc, '30/36 (83.3%)');
+  assert.equal(claims.llm_kappa, '0.72');
 });

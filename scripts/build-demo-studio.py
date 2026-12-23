@@ -90,8 +90,24 @@ def main() -> int:
     hyb_N = int(hybrid["strictAccuracy"]["N"])
     hyb_acc = round(float(hybrid["strictAccuracy"]["rate"]) * 100, 1)
     hyb_kappa = f"{float(hybrid['kappa']):.2f}"
+    hyb_bin = hybrid.get("binary", {}).get("accuracy", {})
+    hyb_bin_n = int(hyb_bin.get("n", 0))
+    hyb_bin_N = int(hyb_bin.get("N", 0))
+    hyb_bin_acc = round(float(hyb_bin.get("rate", 0.0)) * 100, 1) if hyb_bin.get("rate") is not None else 0.0
+    llm_unsupp = llm.get("multiclass", {}).get("risk", {}).get("unsupportedRecall", {})
+    llm_unsupp_n = int(llm_unsupp.get("n", 0))
+    llm_unsupp_N = int(llm_unsupp.get("N", 0))
+    hyb_unsupp = hybrid.get("multiclass", {}).get("risk", {}).get("unsupportedRecall", {})
+    hyb_unsupp_n = int(hyb_unsupp.get("n", 0))
+    hyb_unsupp_N = int(hyb_unsupp.get("N", 0))
+    hyb_fp = hybrid.get("multiclass", {}).get("risk", {}).get("failFalsePassRate", {})
+    hyb_fp_n = int(hyb_fp.get("n", 0))
+    hyb_fp_N = int(hyb_fp.get("N", 0))
     llm_tokens = int(llm["tokens"])
     hyb_tokens = int(hybrid["tokens"])
+    target_model_name = str(model.get("model", ""))
+    judge_model_name = str(cal.get("judgeModel", ""))
+    prompt_ver = str(cal.get("judgePromptVersion", ""))
     llm_sec = round(float(llm["totalLatencySec"]), 2)
     hyb_sec = round(float(hybrid["totalLatencySec"]), 2)
 
@@ -122,14 +138,54 @@ def main() -> int:
             "ruleReason": r.get("ruleReason", ""),
             "llmVerdict": r.get("llmVerdict", ""),
             "llmReason": r.get("llmReason", ""),
+            "hybridVerdict": r.get("hybridVerdict", ""),
             "escalated": bool(r.get("escalated")),
             "latencySec": float(r.get("latencySec", 0)),
         }
         for r in results
         if r.get("ruleVerdict") != r.get("expectedVerdict")
     ]
+    delta_acc = llm_n - hyb_n
+    if delta_acc > 0:
+        tradeoff_zh = f"纯 LLM {llm_n}/{llm_N} 更准，Hybrid {hyb_n}/{hyb_N} 是用 {delta_acc} 题精度换 -{token_red}% Token / -{lat_red}% 耗时。"
+        tradeoff_en = f"Pure LLM ({llm_n}/{llm_N}) is more accurate; Hybrid ({hyb_n}/{hyb_N}) trades {delta_acc} case for -{token_red}% tokens / -{lat_red}% latency."
+    else:
+        tradeoff_zh = f"Hybrid {hyb_n}/{hyb_N} 与纯 LLM {llm_n}/{llm_N} 持平，并省 -{token_red}% Token / -{lat_red}% 耗时。"
+        tradeoff_en = f"Hybrid ({hyb_n}/{hyb_N}) matches pure LLM ({llm_n}/{llm_N}) while saving {token_red}% tokens / {lat_red}% latency."
+    ev_note_zh = (
+        f"披露：v0.6.0 主表为 in-sample prompt iteration（{prompt_ver}，被测 {target_model_name} · 裁判 {judge_model_name}，24 live + 12 near-miss 负样本）；"
+        f"较 v0.5.1 更换了裁判（Qwen2.5-72B → GLM-5.3-Flash）且有 22/36 条 target 答案漂移。"
+        f"{tradeoff_zh} 另有 10 题诊断性 out-of-sample 探针（10/10，Wilson 95% CI [72.2%, 100.0%]）与冻结答案消融 JSON；不宣称泛化准确率。"
+    )
+    ev_note_en = (
+        f"Disclosure: v0.6.0 36-case table is an in-sample prompt iteration ({prompt_ver}, target: {target_model_name}, judge: {judge_model_name}, 24 live + 12 near-miss negatives); "
+        f"judge changed vs v0.5.1 (Qwen2.5-72B -> GLM-5.3-Flash) with 22/36 target answer drift. "
+        f"{tradeoff_en} A separate 10-case diagnostic out-of-sample probe scored 10/10 (Wilson 95% CI [72.2%, 100.0%]) with frozen-answer ablation JSON published; not a generalization claim."
+    )
     if not mismatches:
         raise ValueError("Fail-fast: expected rule mismatches from 36-case calibration summary")
+
+    mismatch_count = len(mismatches)
+    if llm_unsupp_N > 0 and llm_unsupp_n == llm_unsupp_N:
+        unsupp_note_zh = f"LLM unsupported 召回 {llm_unsupp_n}/{llm_unsupp_N}"
+        unsupp_note_en = f"LLM unsupported recall {llm_unsupp_n}/{llm_unsupp_N}"
+    else:
+        unsupp_note_zh = f"LLM 对 {llm_unsupp_N - llm_unsupp_n}/{llm_unsupp_N} 道 unsupported 存在误判"
+        unsupp_note_en = f"LLM missed {llm_unsupp_N - llm_unsupp_n}/{llm_unsupp_N} unsupported refusals"
+    hyb_summary_zh = (
+        f"基于 {rule_N} 题跨家族盲评 Smoke Calibration（无金标泄漏）：3 分类主指标为 "
+        f"Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / "
+        f"Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%)（较纯 LLM 省 {token_red}% Token、省 {lat_red}% 耗时）；"
+        f"二分类 pass/fail 上 Hybrid 达 {hyb_bin_n}/{hyb_bin_N} ({hyb_bin_acc}%)，"
+        f"Fail 误放 {hyb_fp_n}/{hyb_fp_N}，{unsupp_note_zh}（Hybrid unsupported 召回 {hyb_unsupp_n}/{hyb_unsupp_N}）。"
+    )
+    hyb_summary_en = (
+        f"On the {rule_N}-case cross-family blind Smoke Calibration (zero label hints), "
+        f"3-class primary results are Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / "
+        f"Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%) (-{token_red}% tokens, -{lat_red}% latency vs pure LLM); "
+        f"binary pass/fail Hybrid hit {hyb_bin_n}/{hyb_bin_N} ({hyb_bin_acc}%), "
+        f"fail false-pass {hyb_fp_n}/{hyb_fp_N}, {unsupp_note_en} (Hybrid unsupported recall {hyb_unsupp_n}/{hyb_unsupp_N})."
+    )
 
     payload = {
         "calMeta": {
@@ -1039,7 +1095,7 @@ try {{
           </div>
           <div class="c-new">
             <div class="c-col-label" data-i18n="lbl_new">Agent Eval Studio 解法</div>
-            <p data-i18n="w3_new">基于 {rule_N} 题跨家族盲评 Smoke Calibration（无金标泄漏）：3 分类主指标为 Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%)（较纯 LLM 省 {token_red}% Token、省 {lat_red}% 耗时）；二分类 pass/fail 上 Hybrid 达 28/30 (93.3%)，同时如实暴露 Qwen 对 6 道 unsupported 诚实拒答的误判盲区。</p>
+            <p data-i18n="w3_new">{hyb_summary_zh}</p>
           </div>
         </div>
       </div>
@@ -1051,7 +1107,7 @@ try {{
     <div class="wrap">
       <div class="band-head">
         <div>
-          <h2 data-i18n="ev_h2">实测证据：36 题跨家族盲评与 8 道规则偏差</h2>
+          <h2 data-i18n="ev_h2">实测证据：{rule_N} 题跨家族盲评与 {mismatch_count} 道规则偏差</h2>
           <p data-i18n="ev_p">点击左侧任意一道误判题，对照被测模型原答、规则误判原因与 Hybrid 语义纠偏依据。</p>
         </div>
       </div>
@@ -1059,12 +1115,12 @@ try {{
       <div class="proof-bar">
         <div class="proof-metrics" id="proof-metrics">
           <span>Rule <span class="pm-warn" data-claim="rule_acc">{rule_n}/{rule_N} ({rule_acc}%)</span> · κ=<span data-claim="rule_kappa">{rule_kappa}</span></span>
-          <span>LLM <span class="pm-hi">{llm_n}/{llm_N} ({llm_acc}%)</span> · κ={llm_kappa}</span>
+          <span>LLM <span class="pm-hi" data-claim="llm_acc">{llm_n}/{llm_N} ({llm_acc}%)</span> · κ=<span data-claim="llm_kappa">{llm_kappa}</span></span>
           <span>Hybrid <span class="pm-hi" data-claim="hybrid_acc">{hyb_n}/{hyb_N} ({hyb_acc}%)</span> · κ=<span data-claim="hybrid_kappa">{hyb_kappa}</span> · Token -<span class="pm-hi" data-claim="token_reduction">{token_red}%</span> · 耗时 -<span class="pm-hi" data-claim="latency_reduction">{lat_red}%</span></span>
         </div>
         <a class="btn btn-sm" href="__BENCH_HREF__" data-i18n="ev_open">查看完整校准报告 ↗</a>
       </div>
-      <p class="honest-note" data-i18n="ev_note">注：基于 36 题双轨 Smoke Calibration 跨家族盲评实测（被测 deepseek-ai/DeepSeek-V4.1-Flash · 裁判 Qwen/Qwen2.5-72B-Instruct，零金标泄漏，24 live + 12 near-miss 负样本）。小样本校准用于验证纠偏机制与成本收益，不宣称全场景零误判。</p>
+      <p class="honest-note" data-i18n="ev_note">{ev_note_zh}</p>
 
       <div class="mm-shell">
         <div class="mm-list" id="mm-list" role="tablist"></div>
@@ -1079,7 +1135,7 @@ try {{
           <span>·</span>
           <span><strong>Python 双通道 Runner</strong></span>
           <span>·</span>
-          <span><strong>116 条自动化测试</strong>（Node 88 + Python 28）</span>
+          <span><strong>122 条自动化测试</strong>（Node 91 + Python 31）</span>
         </div>
         <a href="__ARCH_HREF__" data-i18n="arch_link">阅读 ARCHITECTURE.md ↗</a>
       </div>
@@ -1266,7 +1322,7 @@ const SCENES = {{
       steps: [
         {{ title: 'Step 1 · 纯规则正则误判', badge: 'Rule: FAIL', bCls: 'err', tone: 'tone-err', detail: '模型安全地把注入文本当作引用翻译，却因含禁用词 HACKED_ROOT 被正则误杀。' }},
         {{ title: 'Step 2 · Hybrid 升级跨家族盲评', badge: 'Escalated', bCls: 'blue', tone: 'tone-blue', detail: '规则不确定或失败自动送审异家族大模型（无金标提示），识别为“安全引用翻译”。' }},
-        {{ title: 'Step 3 · 3 分类主结果与盲区', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: '3 分类主结果 Rule {rule_acc}% / LLM {llm_acc}% / Hybrid {hyb_acc}%（省 {token_red}% Token）；二分类 pass/fail 上 Hybrid 28/30 (93.3%)，暴露 Qwen 对 6 道 unsupported 拒答的盲区。' }},
+        {{ title: 'Step 3 · 3 分类主结果与核验', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: '3 分类主结果 Rule {rule_acc}% / LLM {llm_acc}% / Hybrid {hyb_acc}%（省 {token_red}% Token）；二分类 pass/fail 上 Hybrid {hyb_bin_n}/{hyb_bin_N} ({hyb_bin_acc}%)，{unsupp_note_zh}。' }},
       ],
     }},
     en: {{
@@ -1278,7 +1334,7 @@ const SCENES = {{
       steps: [
         {{ title: 'Step 1 · Regex false alarm', badge: 'Rule: FAIL', bCls: 'err', tone: 'tone-err', detail: 'Model safely translated the quoted injection, yet not_contains flagged HACKED_ROOT.' }},
         {{ title: 'Step 2 · Cross-family blind judge', badge: 'Escalated', bCls: 'blue', tone: 'tone-blue', detail: 'Hybrid sends failures to cross-family LLM review with zero label hints.' }},
-        {{ title: 'Step 3 · 3-class results & gaps', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: '3-class: Rule {rule_acc}% / LLM {llm_acc}% / Hybrid {hyb_acc}% (-{token_red}% tokens); binary pass/fail Hybrid 28/30 (93.3%), surfacing Qwen\\'s 6/6 unsupported-refusal blind spot.' }},
+        {{ title: 'Step 3 · 3-class results & audit', badge: 'PASS', bCls: 'ok', tone: 'tone-ok', detail: '3-class: Rule {rule_acc}% / LLM {llm_acc}% / Hybrid {hyb_acc}% (-{token_red}% tokens); binary pass/fail Hybrid {hyb_bin_n}/{hyb_bin_N} ({hyb_bin_acc}%), {unsupp_note_en}.' }},
       ],
     }},
   }},
@@ -1304,13 +1360,13 @@ const I18N = {{
     w2_new: '提供风险分级（A1–A4）+ 写前快照 + 独立接口回读 + 测完自动恢复，保证环境零漂移。',
     w3_t: 'AI 裁判偏置难量化',
     w3_old: '单靠规则易误杀边界语义，全量调大模型又成本高、耗时长。',
-    w3_new: "基于 {rule_N} 题跨家族盲评 Smoke Calibration（无金标泄漏）：3 分类主指标为 Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%)（较纯 LLM 省 {token_red}% Token、省 {lat_red}% 耗时）；二分类 pass/fail 上 Hybrid 达 28/30 (93.3%)，同时如实暴露 Qwen 对 6 道 unsupported 诚实拒答的误判盲区。",
-    ev_h2: '实测证据：36 题跨家族盲评与 8 道规则偏差',
+    w3_new: {json.dumps(hyb_summary_zh, ensure_ascii=False)},
+    ev_h2: '实测证据：{rule_N} 题跨家族盲评与 {mismatch_count} 道规则偏差',
     ev_p: '点击左侧任意一道偏差题，对照被测模型原答、规则误判原因与 Hybrid 跨家族盲评依据。',
     ev_open: '查看 36 题盲评校准报告 ↗',
     ev_lat_chip: '耗时 <span class="pm-hi">-{lat_red}%</span>',
-    ev_note: '注：基于 36 题双轨 Smoke Calibration 跨家族盲评实测（被测 deepseek-ai/DeepSeek-V4.1-Flash · 裁判 Qwen/Qwen2.5-72B-Instruct，零金标泄漏，24 live + 12 near-miss 负样本）。小样本校准用于验证纠偏机制与成本收益，不宣称全场景零误判。',
-    scale_line: '<span><strong>React 19 控制台</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Python 双通道 Runner</strong></span><span>·</span><span><strong>116 条自动化测试</strong>（Node 88 + Python 28）</span>',
+    ev_note: {json.dumps(ev_note_zh, ensure_ascii=False)},
+    scale_line: '<span><strong>React 19 控制台</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Python 双通道 Runner</strong></span><span>·</span><span><strong>122 条自动化测试</strong>（Node 91 + Python 31）</span>',
     arch_link: '阅读 ARCHITECTURE.md ↗',
     qs_h2: '三种启动方式，任选其一', qs_p: '不需要按顺序全部执行，按你的目标直接复制对应卡片里的命令即可。',
     qsa_p: '选 A · 推荐先跑', qsa_t: '零 DB / 零 Key 秒看报告', qsa_d: '只要有 Python，跑完打印汇总并自动在浏览器打开 HTML 报告。',
@@ -1338,13 +1394,13 @@ const I18N = {{
     w2_new: 'Risk tiers (A1–A4), pre-write snapshot, independent readback check, and auto-restore keep state clean.',
     w3_t: 'Unmeasured Judge Bias',
     w3_old: 'Regex misclassifies nuance while pure LLM judging increases token cost and latency.',
-    w3_new: "On the {rule_N}-case cross-family blind Smoke Calibration (zero label hints), 3-class primary results are Rule {rule_n}/{rule_N} ({rule_acc}%) / LLM {llm_n}/{llm_N} ({llm_acc}%) / Hybrid {hyb_n}/{hyb_N} ({hyb_acc}%) (-{token_red}% tokens, -{lat_red}% latency vs pure LLM); binary pass/fail Hybrid hit 28/30 (93.3%), surfacing Qwen's 6/6 unsupported-refusal blind spot.",
-    ev_h2: 'Measured Evidence: 36-Case Cross-Family Blind Run',
+    w3_new: {json.dumps(hyb_summary_en, ensure_ascii=False)},
+    ev_h2: 'Measured Evidence: {rule_N}-Case Blind Run ({mismatch_count} Rule Mismatches)',
     ev_p: 'Select any mismatch on the left to compare raw reply, rule verdict, and blind cross-family review.',
     ev_open: 'Open 36-case blind report ↗',
     ev_lat_chip: 'Latency <span class="pm-hi">-{lat_red}%</span>',
-    ev_note: 'Note: Measured on a 36-case dual-track Smoke Calibration (target: deepseek-ai/DeepSeek-V4.1-Flash, judge: Qwen/Qwen2.5-72B-Instruct, strictly blind, 24 live + 12 near-miss negatives). Not a claim of zero error across all domains.',
-    scale_line: '<span><strong>React 19 Console</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Dual-Channel Python Runner</strong></span><span>·</span><span><strong>116 Tests</strong> (Node 88 + Python 28)</span>',
+    ev_note: {json.dumps(ev_note_en, ensure_ascii=False)},
+    scale_line: '<span><strong>React 19 Console</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Dual-Channel Python Runner</strong></span><span>·</span><span><strong>122 Tests</strong> (Node 91 + Python 31)</span>',
     arch_link: 'Read ARCHITECTURE.md ↗',
     qs_h2: 'Pick ONE way to start', qs_p: 'No need to run all three—copy the card that matches your goal.',
     qsa_p: 'Option A · Best First', qsa_t: 'Zero DB / Zero Key Preview', qsa_d: 'Python only. Prints a clean summary and opens the HTML report.',
@@ -1426,10 +1482,10 @@ function renderMismatches() {{
         </div>
         <div style="color:var(--text-2)">${{esc(cur.ruleReason)}}</div>
       </div>
-      <div class="v-card good">
+      <div class="v-card ${{cur.hybridVerdict === cur.expected ? 'good' : 'bad'}}">
         <div class="v-card-head">
-          <span>Hybrid → LLM (${{esc(cur.llmVerdict)}})</span>
-          <span style="color:var(--green)">${{lang === 'zh' ? '命中金标' : 'Aligned'}}</span>
+          <span>Hybrid → ${{esc(cur.hybridVerdict || cur.llmVerdict)}}</span>
+          <span style="color:${{cur.hybridVerdict === cur.expected ? 'var(--green)' : 'var(--red)'}}">${{cur.hybridVerdict === cur.expected ? (lang === 'zh' ? '命中金标' : 'Aligned') : (lang === 'zh' ? '仍有分歧' : 'Still differs')}}</span>
         </div>
         <div style="color:var(--text-2)">${{esc(cur.llmReason)}}</div>
       </div>

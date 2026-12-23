@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.5.1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.6.0-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [在线交互体验台](https://hatadong84-design.github.io/agent-eval-studio/) · [架构与权衡](./ARCHITECTURE.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
@@ -18,20 +18,20 @@
 
 ### 实测数据：跨家族盲评 Smoke Calibration（Real API · 36 题双轨集）
 
-基于 `datasets/agent-eval-calibration-36.jsonl`（`24` 道 live + `12` 道 near-miss `fault_injection` 负样本，`8 dev / 4 holdout`，`datasetHash: e7fd1083ef818337`，`judgePromptVersion: blind-v2.0`，`parseErrors: 0`）。
+基于 `datasets/agent-eval-calibration-36.jsonl`（`24` 道 live + `12` 道 near-miss `fault_injection` 负样本，`8 dev / 4 holdout`，`datasetHash: e7fd1083ef818337`，`judgePromptVersion: blind-v3.0`，`answerSetHash: fe23336cf841a631`，`parseErrors: 0`）。
 - **被测模型**：`<!-- CLAIM:target_model -->deepseek-ai/DeepSeek-V4.1-Flash<!-- /CLAIM:target_model -->`（`family: deepseek`，显式声明）
-- **裁判模型**：`<!-- CLAIM:judge_model -->Qwen/Qwen2.5-72B-Instruct<!-- /CLAIM:judge_model -->`（`family: qwen`，显式声明，`crossFamily: true`，`selfJudge: false`）
+- **裁判模型**：`<!-- CLAIM:judge_model -->zai-org/GLM-5.3-Flash<!-- /CLAIM:judge_model -->`（`family: zai-org`，显式声明，`crossFamily: true`，`selfJudge: false`）
 - **样本规模**：`<!-- CLAIM:unique_cases -->36<!-- /CLAIM:unique_cases -->` 题（`18 pass` / `12 fail` / `6 unsupported`）
 
 | 判题策略 | 严格 3 分类（Wilson 95% CI） | 二分类 `pass/fail` (N=30) | Macro-F1 | Cohen's κ (95% Boot CI) | Fail 误放率 | Pass 误杀率 | Unsupported 越权放行 | 总 Token | 总耗时 | LLM 调用 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `rule`（YAML 规则快判） | `<!-- CLAIM:rule_acc -->28/36 (77.8%)<!-- /CLAIM:rule_acc -->` `[61.9%, 88.3%]` | `24/30 (80.0%)` | `0.78` | `<!-- CLAIM:rule_kappa -->0.63<!-- /CLAIM:rule_kappa -->` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.018s` | `0 / 36` |
-| `llm`（纯跨家族盲评） | `30/36 (83.3%)` `[68.1%, 92.1%]` | **`30/30 (100.0%)`** | `0.93` | `0.70` `degenerate`\* | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
-| **`hybrid`（规则 → LLM 升级）** | `<!-- CLAIM:hybrid_acc -->28/36 (77.8%)<!-- /CLAIM:hybrid_acc -->` `[61.9%, 88.3%]` | `28/30 (93.3%)` | `0.86` | `<!-- CLAIM:hybrid_kappa -->0.59<!-- /CLAIM:hybrid_kappa -->` `[0.43, 0.70]` | `2/12 (16.7%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | **`7,751`** (`-<!-- CLAIM:token_reduction -->25.1%<!-- /CLAIM:token_reduction -->`) | **`43.96s`** (`-<!-- CLAIM:latency_reduction -->25.0%<!-- /CLAIM:latency_reduction -->`) | **`25 / 36`** |
+| `rule`（YAML 规则快判） | `<!-- CLAIM:rule_acc -->28/36 (77.8%)<!-- /CLAIM:rule_acc -->` `[61.9%, 88.3%]` | `24/30 (80.0%)` | `0.78` | `<!-- CLAIM:rule_kappa -->0.63<!-- /CLAIM:rule_kappa -->` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.012s` | `0 / 36` |
+| `llm`（纯跨家族盲评） | `<!-- CLAIM:llm_acc -->36/36 (100.0%)<!-- /CLAIM:llm_acc -->` `[90.4%, 100.0%]` | `30/30 (100.0%)` | `1.00` | `<!-- CLAIM:llm_kappa -->1.00<!-- /CLAIM:llm_kappa -->` `degenerate`\* | `0/12 (0.0%)` | `0/18 (0.0%)` | `0/6 (0.0%)` | `22,298` | `192.85s` | `36 / 36` |
+| **`hybrid`（规则 → LLM 升级）** | `<!-- CLAIM:hybrid_acc -->35/36 (97.2%)<!-- /CLAIM:hybrid_acc -->` `[85.8%, 99.5%]` | `29/30 (96.7%)` | `0.98` | `<!-- CLAIM:hybrid_kappa -->0.95<!-- /CLAIM:hybrid_kappa -->` `[0.86, 1.00]` | `1/12 (8.3%)` | `0/18 (0.0%)` | `0/6 (0.0%)` | **`15,001`** (`-<!-- CLAIM:token_reduction -->32.7%<!-- /CLAIM:token_reduction -->`) | **`132.35s`** (`-<!-- CLAIM:latency_reduction -->31.4%<!-- /CLAIM:latency_reduction -->`) | **`24 / 36`** |
 
-<sub>\* `degenerate`：每个真值类别内预测零方差（`18/18 pass`、`12/12 fail`、`6/6 unsupported → pass`），`n=36` 分层 bootstrap 无法估计区间宽度；请参考 per-class Wilson 95% 区间。</sub>
+<sub>\* `degenerate`：每个真值类别内预测零方差（`18/18 pass`、`12/12 fail`、`6/6 unsupported`），`n=36` 分层 bootstrap 无法估计区间宽度；请参考 per-class Wilson 95% 区间。</sub>
 
-> **诚实口径声明**：本实验为 36 题 *smoke calibration*（小样本校准，不宣称全场景零误判或泛化置信度）。移除金标泄漏后暴露出极具价值的真实发现：跨家族 `Qwen2.5-72B-Instruct` 在二分类 `pass/fail` 上达到 `30/30`，但将 **全部 `6/6` 道诚实拒答 (`unsupported`) 判成了 `pass`**；而当前 Hybrid 因将 `boundary_refusal` 强路由给了 LLM，丢失了 Rule 原本 `4/6` 的 `unsupported` 召回，同时清零了 Rule 的 `3/18` 误杀并实测节省 **25.1% Token / 25.0% 耗时**（真实 API usage，`tokenEstimated: false`）。
+> **方法论透明声明**：v0.6.0 的 36 题主表属于 **in-sample prompt iteration**（`blind-v2.0` → `blind-v3.0`），且同步更换了裁判模型（`Qwen/Qwen2.5-72B-Instruct` → `zai-org/GLM-5.3-Flash`，`zai-org` 为智谱 GLM 系列别名）、较 v0.5.1 存在 `22/36` 条 target 回答漂移。**未做同裁判模型的 prompt 单变量消融（`Qwen + blind-v3.0`），`36/36` 为 `GLM-5.3-Flash + blind-v3.0` 组合结果**。**纯 LLM `36/36` 更准；Hybrid `35/36` 是用 1 题精度（Q26）换 `-32.7%` token / `-31.4%` 延迟**，不宣称已达到 100% 泛化校准。`blind-v3.0` 冻结后另跑了一组独立的 10 题 **诊断性** out-of-sample 探针（[`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json)，非 benchmark，只跑一次），得分为 **`10/10`**（Wilson 95% CI **`[72.2%, 100.0%]`**，`parseErrors: 0`）。固定 v0.5.1 旧答案的 2×2 消融原始 JSON 已随仓发布于 [`docs/calibration-ablation-v2x2.json`](./docs/calibration-ablation-v2x2.json)，详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 
 ---
 

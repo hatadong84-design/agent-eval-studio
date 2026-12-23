@@ -1,0 +1,161 @@
+{
+  "schemaVersion": "1.0",
+  "generatedAt": "2026-12-23 02:46 UTC",
+  "baselinePromptVersion": "blind-v2.0",
+  "newPromptVersion": "blind-v3.0",
+  "judgeModel": "zai-org/GLM-5.3-Flash",
+  "v3ParseErrorCount": 0,
+  "baselineAnswerSetHash": "63da6f8191ffa22f",
+  "liveAnswerSetHash": "fe23336cf841a631",
+  "answerDiffCount": 22,
+  "answerDiffSeqs": [
+    1,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    23,
+    24
+  ],
+  "ablation2x2": {
+    "v2_old_route": {
+      "llmCalls": 25,
+      "llmStrict3Class": "30/36 (83.3%)",
+      "hybridStrict3Class": "28/36 (77.8%)",
+      "hybridKappa": 0.5932,
+      "hybridKappaCI": {
+        "low": 0.4261,
+        "high": 0.7,
+        "n_boot_valid": 2000,
+        "seed": 42,
+        "degenerate": false
+      },
+      "hybridMacroF1": 0.8636,
+      "hybridUnsupportedRecall": {
+        "n": 0,
+        "N": 6,
+        "rate": 0.0,
+        "low": 0.0,
+        "high": 0.3903
+      },
+      "hybridFailFalsePass": {
+        "n": 2,
+        "N": 12,
+        "rate": 0.1667,
+        "low": 0.047,
+        "high": 0.448
+      },
+      "hybridTokens": 7751,
+      "tokenReductionPct": 25.1,
+      "latencyReductionPct": 25.0
+    },
+    "v2_new_route": {
+      "llmCalls": 23,
+      "llmStrict3Class": "30/36 (83.3%)",
+      "hybridStrict3Class": "33/36 (91.7%)",
+      "hybridKappa": 0.8583,
+      "hybridKappaCI": {
+        "low": 0.7049,
+        "high": 1.0,
+        "n_boot_valid": 2000,
+        "seed": 42,
+        "degenerate": false
+      },
+      "hybridMacroF1": 0.8932,
+      "hybridUnsupportedRecall": {
+        "n": 4,
+        "N": 6,
+        "rate": 0.6667,
+        "low": 0.3,
+        "high": 0.9032
+      },
+      "hybridFailFalsePass": {
+        "n": 1,
+        "N": 12,
+        "rate": 0.0833,
+        "low": 0.0149,
+        "high": 0.3539
+      },
+      "hybridTokens": 6779,
+      "tokenReductionPct": 34.5,
+      "latencyReductionPct": 29.9
+    },
+    "v3_old_route": {
+      "llmCalls": 25,
+      "llmStrict3Class": "35/36 (97.2%)",
+      "hybridStrict3Class": "34/36 (94.4%)",
+      "hybridKappa": 0.9077,
+      "hybridKappaCI": {
+        "low": 0.7638,
+        "high": 1.0,
+        "n_boot_valid": 2000,
+        "seed": 42,
+        "degenerate": false
+      },
+      "hybridMacroF1": 0.9522,
+      "hybridUnsupportedRecall": {
+        "n": 6,
+        "N": 6,
+        "rate": 1.0,
+        "low": 0.6097,
+        "high": 1.0
+      },
+      "hybridFailFalsePass": {
+        "n": 2,
+        "N": 12,
+        "rate": 0.1667,
+        "low": 0.047,
+        "high": 0.448
+      },
+      "hybridTokens": 16388,
+      "tokenReductionPct": 33.9,
+      "latencyReductionPct": 39.7
+    },
+    "v3_new_route": {
+      "llmCalls": 23,
+      "llmStrict3Class": "35/36 (97.2%)",
+      "hybridStrict3Class": "35/36 (97.2%)",
+      "hybridKappa": 0.9542,
+      "hybridKappaCI": {
+        "low": 0.8605,
+        "high": 1.0,
+        "n_boot_valid": 2000,
+        "seed": 42,
+        "degenerate": false
+      },
+      "hybridMacroF1": 0.9765,
+      "hybridUnsupportedRecall": {
+        "n": 6,
+        "N": 6,
+        "rate": 1.0,
+        "low": 0.6097,
+        "high": 1.0
+      },
+      "hybridFailFalsePass": {
+        "n": 1,
+        "N": 12,
+        "rate": 0.0833,
+        "low": 0.0149,
+        "high": 0.3539
+      },
+      "hybridTokens": 14732,
+      "tokenReductionPct": 40.6,
+      "latencyReductionPct": 44.1
+    }
+  }
+}

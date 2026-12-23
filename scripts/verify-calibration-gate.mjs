@@ -24,7 +24,7 @@ function parseArgs(argv) {
     out: path.join(ROOT, 'docs/calibration-summary.json'),
     dryRun: false,
     allowSameFamily: false,
-    maxParseErrors: 1,
+    maxParseErrors: 0,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -37,7 +37,7 @@ function parseArgs(argv) {
   return args;
 }
 
-export function validateCalibrationCandidate(data, { rawText = '', expectedDatasetHash = null, maxParseErrors = 1 } = {}) {
+export function validateCalibrationCandidate(data, { rawText = '', expectedDatasetHash = null, maxParseErrors = 0 } = {}) {
   const errors = [];
 
   if (!data || typeof data !== 'object') return ['candidate JSON is not an object'];

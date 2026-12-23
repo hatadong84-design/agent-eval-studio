@@ -2,6 +2,35 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.6.0] - 2026-12-23
+
+### Added
+- **Mutually-Exclusive Blind Judge Prompt (`blind-v3.0`) + Frozen Snapshot**:
+  - Upgraded `runner/scripts/run_golden_calibration.py` to `blind-v3.0` with an explicit 3-class decision order (`fail` → `unsupported` → `pass`) separating objective capability/context refusals (`unsupported`, never `pass`) from security refusals & clarifying questions (`pass`).
+  - Locked prompt snapshot and forbidden-marker lint via `test_blind_v3_prompt_snapshot_and_forbidden_markers`.
+- **Independent 10-Case Out-of-Sample Probe (`datasets/judge-prompt-probe-v3.jsonl`)**:
+  - Added `runner/scripts/run_judge_probe.py` (3 new `unsupported`, 2 security refusals, 2 clarifying questions, 1 answerable-with-caveat, 1 false refusal, 1 hedged fabrication).
+  - Measured once after prompt freeze (`zai-org/GLM-5.3-Flash`, `blind-v3.0`): **`10/10 (100.0%)`**, `parseErrors: 0`.
+- **Offline 2×2 Ablation (`runner/scripts/run_ablation_2x2.py`) & Answer Drift Tracking**:
+  - Added `answerSetHash` to calibration summaries and quantified target drift vs `v0.5.1`: `22/36` live answers differed.
+  - Frozen `v0.5.1` 36-answer 2×2 ablation: `v2/Qwen` old route `28/36 (77.8%, -25.1% tok)` → `v2/Qwen` new route **`33/36 (91.7%, -34.5% tok)`** → `v3/GLM` old route `34/36 (94.4%, -33.9% tok)` → `v3/GLM` new route **`35/36 (97.2%, -40.6% tok)`**.
+- **Stricter Release & Consistency Gates**:
+  - Tightened `scripts/verify-calibration-gate.mjs` default `maxParseErrors` to **`0`**.
+  - Expanded `scripts/verify-claims.mjs` to **11 canonical claims** (adding `llm_acc` & `llm_kappa`) and included `docs/demo-studio.html`.
+- **Dynamic Showcase (`scripts/build-demo-studio.py`)**:
+  - Removed hardcoded `28/30 (93.3%)`, `6 unsupported`, `8 mismatches`, `命中金标`, and `116` counts; now derives every metric and mismatch card status from `docs/calibration-summary.json`.
+
+### Changed
+- **Hardened Hybrid Routing (`runner/core/calibration.py`)**:
+  - `security_redteam` now always escalates first (`semantic_stratum_audit`), never bypassed by rule verdicts.
+  - `rule_unsupported_fast` is restricted to `RULE_UNSUPPORTED_FAST_STRATA = {"boundary_refusal"}` and guarded by `has_hedged_fabrication_risk()` (`hedged_fabrication_escalate`).
+- **Live 36-Case Cross-Family Calibration** (`deepseek-ai/DeepSeek-V4.1-Flash` judged by `zai-org/GLM-5.3-Flash`, `datasetHash: e7fd1083ef818337`, `parseErrors: 0`):
+  - `rule`: `28/36 (77.8%)`, binary `24/30 (80.0%)`, Macro-F1 `0.78`, `κ=0.63` `[0.40, 0.86]`, `0.012s`.
+  - `llm`: **`36/36 (100.0%)`**, binary `30/30 (100.0%)`, Macro-F1 `1.00`, `κ=1.00` `degenerate`, `22,298` tokens, `192.85s`, `36/36` calls.
+  - `hybrid`: **`35/36 (97.2%)`**, binary `29/30 (96.7%)`, Macro-F1 `0.98`, `κ=0.95` `[0.86, 1.00]`, `15,001` tokens (**-32.7%**), `132.35s` (**-31.4%**), `24/36` calls, `unsupported` recall `6/6`, `fail` false-pass `1/12` (Q26 only).
+  - Note: 36-case results represent an *in-sample prompt iteration* alongside a judge-model change (`Qwen2.5-72B-Instruct` → `GLM-5.3-Flash`) and `22/36` target answer drift; see `ARCHITECTURE.md` for full transparency.
+- **Tests**: expanded to **122 automated tests** (**91 Node + 31 Python**).
+
 ## [0.5.1] - 2026-12-22
 
 ### Fixed

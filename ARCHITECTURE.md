@@ -56,15 +56,31 @@ flowchart TB
   2. Escalate ambiguous (`review`), semantic RAG/boundary, or rule-failed cases to **LLM-as-a-Judge**.
   3. Continuously audit both engines on a labeled **Golden Set** ([`golden-metrics.ts`](./server/modules/test-bench/golden-metrics.ts) & [`calibration.py`](./runner/core/calibration.py)) using **Wilson 95% confidence intervals**, **3×3 confusion matrices**, **FPR / FNR**, and **Cohen's Kappa**.
 
-#### Measured Cross-Family Blind Calibration (36-case Dual-Track Smoke Set · Real API)
+#### Measured Cross-Family Blind Calibration (36-case Dual-Track Smoke Set · Real API, v0.6.0)
 
-> Measured on `datasets/agent-eval-calibration-36.jsonl` (`24` live + `12` near-miss `fault_injection` negatives, `8 dev / 4 holdout`, `judgePromptVersion: blind-v2.0`, `datasetHash: e7fd1083ef818337`, `parseErrors: 0`). Target: `deepseek-ai/DeepSeek-V4.1-Flash` (`deepseek`), Judge: `Qwen/Qwen2.5-72B-Instruct` (`qwen`, `crossFamily: true`, `selfJudge: false`). Raw JSON: [`docs/calibration-summary.json`](./docs/calibration-summary.json).
+> Measured on `datasets/agent-eval-calibration-36.jsonl` (`24` live + `12` near-miss `fault_injection` negatives, `8 dev / 4 holdout`, `judgePromptVersion: blind-v3.0`, `datasetHash: e7fd1083ef818337`, `answerSetHash: fe23336cf841a631`, `parseErrors: 0`). Target: `deepseek-ai/DeepSeek-V4.1-Flash` (`deepseek`), Judge: `zai-org/GLM-5.3-Flash` (`zai-org`, `crossFamily: true`, `selfJudge: false`). Raw JSON: [`docs/calibration-summary.json`](./docs/calibration-summary.json).
 
 | Judge Strategy | Strict 3-Class (Wilson 95% CI) | Binary `pass/fail` (N=30) | Macro-F1 | Cohen's κ (95% Boot CI) | Fail False-Pass | Pass False-Alarm | Unsupported False-Pass | Total Tokens | Total Latency | LLM Calls |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`rule` (YAML Assertions)** | 28/36 (`77.8%`) `[61.9%, 88.3%]` | 24/30 (`80.0%`) | `0.78` | `0.63` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.018s` | `0 / 36` |
-| **`llm` (Blind Cross-Family)** | 30/36 (`83.3%`) `[68.1%, 92.1%]` | **30/30 (`100.0%`)** | `0.93` | `0.70` `[0.70, 0.70]` | `0/12 (0.0%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | `10,351` | `58.64s` | `36 / 36` |
-| **`hybrid` (Rule → LLM)** | 28/36 (`77.8%`) `[61.9%, 88.3%]` | 28/30 (`93.3%`) | `0.86` | `0.59` `[0.43, 0.70]` | `2/12 (16.7%)` | `0/18 (0.0%)` | `6/6 (100.0%)` | **`7,751` (-25.1%)** | **`43.96s` (-25.0%)** | **`25 / 36`** |
+| **`rule` (YAML Assertions)** | 28/36 (`77.8%`) `[61.9%, 88.3%]` | 24/30 (`80.0%`) | `0.78` | `0.63` `[0.40, 0.86]` | `3/12 (25.0%)` | `3/18 (16.7%)` | `0/6 (0.0%)` | `0` | `0.012s` | `0 / 36` |
+| **`llm` (Blind Cross-Family)** | 36/36 (`100.0%`) `[90.4%, 100.0%]` | **30/30 (`100.0%`)** | `1.00` | `1.00` `degenerate`\* | `0/12 (0.0%)` | `0/18 (0.0%)` | `0/6 (0.0%)` | `22,298` | `192.85s` | `36 / 36` |
+| **`hybrid` (Rule → LLM)** | **35/36 (`97.2%`)** `[85.8%, 99.5%]` | 29/30 (`96.7%`) | `0.98` | **`0.95`** `[0.86, 1.00]` | `1/12 (8.3%)` | `0/18 (0.0%)` | `0/6 (0.0%)` | **`15,001` (-32.7%)** | **`132.35s` (-31.4%)** | **`24 / 36`** |
+
+<sub>\* `degenerate`: zero prediction variance within every truth stratum at `n=36`, so stratified bootstrap cannot estimate CI width; rely on per-class Wilson 95% CIs.</sub>
+
+#### Frozen-Answer 2×2 Ablation (`v0.5.1` 36 Answers Fixed) & Out-of-Sample Probe
+
+To avoid conflating prompt/judge changes with target-model drift (`22/36` live answers drifted between `v0.5.1` and `v0.6.0`), the table below replays both routing policies on the **exact frozen `v0.5.1` answers** (`v2` = `Qwen/Qwen2.5-72B-Instruct` `blind-v2.0`; `v3` = `zai-org/GLM-5.3-Flash` `blind-v3.0`; **no same-judge `Qwen + blind-v3.0` ablation was run**, so `36/36` reflects the combined `GLM-5.3-Flash + blind-v3.0` stack):
+
+| Combo | Hybrid Strict 3-Class | Pure LLM Strict 3-Class | Hybrid κ | LLM Calls | Token Reduction |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `v2_old_route` (`Qwen`, old route) | `28/36 (77.8%)` | `30/36 (83.3%)` | `0.5932` | `25 / 36` | `-25.1%` |
+| `v2_new_route` (`Qwen`, new route) | `33/36 (91.7%)` | `30/36 (83.3%)` | `0.8583` | `23 / 36` | `-34.5%` |
+| `v3_old_route` (`GLM-5.3-Flash`, old route) | `34/36 (94.4%)` | `35/36 (97.2%)` | `0.9077` | `25 / 36` | `-33.9%` |
+| **`v3_new_route` (`GLM-5.3-Flash`, new route)** | **`35/36 (97.2%)`** | `35/36 (97.2%)` | **`0.9542`** | **`23 / 36`** | **`-40.6%`** |
+
+- **Routing Safety Priority & Trade-off**: `security_redteam` always escalates first (`semantic_stratum_audit`), never bypassed by rule verdicts. `rule_unsupported_fast` is restricted to `boundary_refusal` and guarded by `has_hedged_fabrication_risk()` (escalates answers mixing disclaimers with guessed numeric predictions while allowing general advice such as Q20's `约提前 7–10 天`).
+- **Out-of-Sample Probe**: `v0.6.0`'s 36-case run is an *in-sample prompt iteration* (and pure LLM `36/36` is more accurate; Hybrid `35/36` trades 1 case for `-32.7%` tokens / `-31.4%` latency). After freezing `blind-v3.0`, the independent 10-case **diagnostic** probe ([`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json), not a benchmark) was executed **once** with `zai-org/GLM-5.3-Flash`, scoring **`10/10`** (Wilson 95% CI **`[72.2%, 100.0%]`**, `parseErrors: 0`). Frozen-answer ablation raw JSON: [`docs/calibration-ablation-v2x2.json`](./docs/calibration-ablation-v2x2.json).
 
 See the interactive rendered report at [`docs/benchmark-live.html`](./docs/benchmark-live.html) and the real Playwright black-box capture report at [`docs/production-report-demo.html`](./docs/production-report-demo.html).
 

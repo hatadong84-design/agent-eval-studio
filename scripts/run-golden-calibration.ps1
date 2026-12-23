@@ -1,12 +1,12 @@
-﻿# Agent Eval Studio v0.5.0 — 36 题双轨盲评跨家族校准启动器
+﻿# Agent Eval Studio v0.6.0 — 36 题双轨盲评跨家族校准 + 10 题探针 + 2x2 消融启动器
 # 隐私安全：API Key 通过 Read-Host -AsSecureString 隐藏输入，仅存于当前进程内存，
 # 不写入命令行、日志文件、partial JSON、stdout 或 Git。
-# 发布安全：先输出 candidate JSON -> 通过 verify-calibration-gate.mjs 强门禁 -> 原子 rename 至 docs/calibration-summary.json。
+# 发布安全：先输出 candidate JSON -> 通过 verify-calibration-gate.mjs 强门禁（maxParseErrors=0）-> 原子 rename 至 docs/calibration-summary.json。
 
 $ErrorActionPreference = "Stop"
 
 Write-Host ""
-Write-Host "=== Agent Eval Studio v0.5.0 · 36 题双轨跨家族盲评校准 ===" -ForegroundColor Cyan
+Write-Host "=== Agent Eval Studio v0.6.0 · 36 题双轨跨家族盲评校准（blind-v3.0） ===" -ForegroundColor Cyan
 Write-Host "  1) 硅基流动 SiliconFlow (推荐：被测 DeepSeek-V4.1-Flash · 裁判 Qwen/Qwen2.5-72B-Instruct)"
 Write-Host "  2) 阿里云百炼 DashScope (被测 qwen-plus · 请手动填写不同家族裁判)"
 Write-Host "  3) 自定义 OpenAI-compatible Endpoint (请显式提供跨家族模型)"
@@ -99,6 +99,25 @@ try {
         exit $LASTEXITCODE
     }
 
+    Write-Host ""
+    Write-Host "正在执行 10 题独立盲测探针 run_judge_probe.py（out-of-sample 检查）..." -ForegroundColor Cyan
+    python runner/scripts/run_judge_probe.py `
+        --base-url $baseUrl `
+        --judge-model $judge
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "WARN: 10 题探针运行失败（exit=$LASTEXITCODE）。" -ForegroundColor Yellow
+    }
+
+    Write-Host ""
+    Write-Host "正在执行 2x2 离线消融 run_ablation_2x2.py（复用 v0.5.1 旧答案）..." -ForegroundColor Cyan
+    python runner/scripts/run_ablation_2x2.py `
+        --base-url $baseUrl `
+        --judge-model $judge `
+        --live-candidate docs/calibration-summary.json
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "WARN: 2x2 消融运行失败（exit=$LASTEXITCODE）。" -ForegroundColor Yellow
+    }
+
     node scripts/render-benchmark-report.mjs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -107,7 +126,7 @@ try {
 
     Write-Host ""
     Write-Host "全部完成且已通过强门禁原子发布到 docs/calibration-summary.json！" -ForegroundColor Green
-    Write-Host "把 '盲评校准跑完了' 发给我即可完成 README、ARCHITECTURE 与 v0.5.0 发布。" -ForegroundColor Cyan
+    Write-Host "请把 'v0.6.0 盲评校准跑完了' 发给我，我将逐题审计、做旧数字残留扫描并完成发布。" -ForegroundColor Cyan
 } finally {
     Remove-Item Env:LLM_API_KEY -ErrorAction SilentlyContinue
 }

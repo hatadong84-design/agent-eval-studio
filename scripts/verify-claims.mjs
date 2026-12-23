@@ -19,6 +19,7 @@ export function buildExpectedClaims(cal) {
   const cmp = m0?.strategyComparison || cal?.strategyComparison;
   if (!m0 || !cmp) return null;
   const rule = cmp.strategies?.rule || {};
+  const llm = cmp.strategies?.llm || {};
   const hybrid = cmp.strategies?.hybrid || {};
   const fmtPct1 = (v) => (v === null || v === undefined ? 'N/A' : `${(Number(v) * 100).toFixed(1)}%`);
   const fmtKappa = (v) => (v === null || v === undefined ? 'N/A' : Number(v).toFixed(2));
@@ -26,6 +27,8 @@ export function buildExpectedClaims(cal) {
     unique_cases: String(cal.uniqueCases ?? cal.caseCountPerModel ?? 0),
     rule_acc: `${rule.strictAccuracy?.n ?? 0}/${rule.strictAccuracy?.N ?? 0} (${fmtPct1(rule.strictAccuracy?.rate)})`,
     rule_kappa: fmtKappa(rule.kappa),
+    llm_acc: `${llm.strictAccuracy?.n ?? 0}/${llm.strictAccuracy?.N ?? 0} (${fmtPct1(llm.strictAccuracy?.rate)})`,
+    llm_kappa: fmtKappa(llm.kappa),
     hybrid_acc: `${hybrid.strictAccuracy?.n ?? 0}/${hybrid.strictAccuracy?.N ?? 0} (${fmtPct1(hybrid.strictAccuracy?.rate)})`,
     hybrid_kappa: fmtKappa(hybrid.kappa),
     token_reduction: `${Number(cmp.tokenReductionPct ?? 0).toFixed(1)}%`,
@@ -73,7 +76,7 @@ function main() {
   }
 
   const errors = [];
-  const htmlTargets = ['docs/benchmark-live.html', 'docs/index.html', 'demo-studio.html'];
+  const htmlTargets = ['docs/benchmark-live.html', 'docs/index.html', 'docs/demo-studio.html', 'demo-studio.html'];
   for (const rel of htmlTargets) {
     const abs = path.join(ROOT, rel);
     if (!fs.existsSync(abs)) {

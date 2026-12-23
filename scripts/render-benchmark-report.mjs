@@ -78,6 +78,8 @@ function matrix3x3Html(title, m) {
 
 const ROUTE_REASON_LABELS = {
   rule_fast_pass: '强确定性规则直决（免调 LLM）',
+  rule_unsupported_fast: '规则识别客观不支持（免调 LLM）',
+  hedged_fabrication_escalate: '命中免责+估算数值风险，升级 LLM 复核',
   rule_review_escalate: '规则不确定（review），升级 LLM',
   rule_fail_escalate: '规则判失败，升级 LLM 防误杀',
   semantic_stratum_audit: '按高语义分层策略必审（非规则失败）',
@@ -120,10 +122,10 @@ function renderModelSection(model, isPrimary) {
           : key === 'llm'
             ? `${results.length} / ${results.length}`
             : `${model.hybridLlmCalls ?? results.filter((r) => r.escalated).length} / ${results.length}`;
-      const claimAcc = isPrimary && (key === 'rule' || key === 'hybrid')
+      const claimAcc = isPrimary && (key === 'rule' || key === 'llm' || key === 'hybrid')
         ? ` data-claim="${key}_acc"`
         : '';
-      const claimKappa = isPrimary && (key === 'rule' || key === 'hybrid')
+      const claimKappa = isPrimary && (key === 'rule' || key === 'llm' || key === 'hybrid')
         ? ` data-claim="${key}_kappa"`
         : '';
       const accText = `${d.strictAccuracy?.n ?? 0}/${d.strictAccuracy?.N ?? 0} (${fmtPct(d.strictAccuracy?.rate)})`;
@@ -303,6 +305,19 @@ export function renderCalibrationReportHtml(cal) {
       <span>解析错误 <strong>${escapeHtml(cal.parseErrorCount ?? 0)}</strong></span>
     </div>
   </header>
+
+  <section class="panel" style="border-color:var(--amber-bd);background:var(--amber-soft)">
+    <div class="panel-head" style="margin-bottom:6px">
+      <h2>方法论披露（in-sample prompt iteration · 非泛化准确率）</h2>
+      <span><a href="./judge-probe-v3.json" download>10 题探针 JSON</a> · <a href="./calibration-ablation-v2x2.json" download>2×2 消融 JSON</a></span>
+    </div>
+    <p style="margin:0;color:var(--text-2);font-size:12.5px">
+      本报告 36 题主表属于 <strong>in-sample prompt iteration</strong>（<code>blind-v2.0</code> → <code>blind-v3.0</code>），
+      且较 v0.5.1 更换了裁判模型（<code>Qwen2.5-72B-Instruct</code> → <code>zai-org/GLM-5.3-Flash</code>，<code>zai-org</code> 为智谱 GLM 系列别名）、
+      存在 <strong>22/36 条 target 回答漂移</strong>。冻结 <code>blind-v3.0</code> 后另有 <strong>10 题诊断性 out-of-sample 探针</strong>
+      （实测 <code>10/10</code>，Wilson 95% CI <code>[72.2%, 100.0%]</code>，非 benchmark），以及固定 v0.5.1 旧答案的 2×2 消融 JSON 供复核；不宣称泛化准确率。
+    </p>
+  </section>
 
   <section class="panel">
     <div class="panel-head">
