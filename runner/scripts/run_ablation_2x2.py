@@ -338,12 +338,28 @@ def main(argv: list[str] | None = None) -> int:
         "newJudgeModel": args.judge_model if not args.same_judge_only else None,
         "sameJudgeOnly": bool(args.same_judge_only),
         "judgePasses": judge_passes,
+        "vectorMode": "per_case_vectors",
         "baselineAnswerSetHash": baseline_hash,
         "liveAnswerSetHash": live_hash,
         "answerDiffCount": answer_diff_count,
         "answerDiffSeqs": diff_seqs,
         "ablation3x2": combos,
         "mcnemarComparisons": mcnemar,
+        "perCaseVerdicts": [
+            {
+                "seq": int(row["seq"]),
+                "expectedVerdict": truth_list[i],
+                "ruleVerdict": str(row["ruleVerdict"]),
+                "qwen_v2_llm": v2_verdicts[i],
+                "qwen_v2_old_hybrid": qwen_v2_old_h[i],
+                "qwen_v2_new_hybrid": qwen_v2_new_h[i],
+                "qwen_v3_llm": qwen_v3["verdicts"][i],
+                "qwen_v3_old_hybrid": qwen_v3_old_h[i],
+                "qwen_v3_new_hybrid": qwen_v3_new_h[i],
+                **({"glm_v3_llm": glm_v3["verdicts"][i], "glm_v3_old_hybrid": glm_v3_old_h[i], "glm_v3_new_hybrid": glm_v3_new_h[i]} if not args.same_judge_only else {}),
+            }
+            for i, row in enumerate(base_rows)
+        ],
     }
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

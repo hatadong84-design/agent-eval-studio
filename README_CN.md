@@ -31,7 +31,7 @@
 
 <sub>\* `degenerate`：每个真值类别内预测零方差（`18/18 pass`、`12/12 fail`、`6/6 unsupported`），`n=36` 分层 bootstrap 无法估计区间宽度；请参考 per-class Wilson 95% 区间。</sub>
 
-> **方法论透明声明**：v0.6.0 的 36 题主表属于 **in-sample prompt iteration**（`blind-v2.0` → `blind-v3.0`），且同步更换了裁判模型（`Qwen/Qwen2.5-72B-Instruct` → `zai-org/GLM-5.3-Flash`，`zai-org` 为智谱 GLM 系列别名）、较 v0.5.1 存在 `22/36` 条 target 回答漂移。**未做同裁判模型的 prompt 单变量消融（`Qwen + blind-v3.0`），`36/36` 为 `GLM-5.3-Flash + blind-v3.0` 组合结果**。**纯 LLM `36/36` 更准；Hybrid `35/36` 是用 1 题精度（Q26）换 `-32.7%` token / `-31.4%` 延迟**，不宣称已达到 100% 泛化校准。`blind-v3.0` 冻结后另跑了一组独立的 10 题 **诊断性** out-of-sample 探针（[`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json)，非 benchmark，只跑一次），得分为 **`10/10`**（Wilson 95% CI **`[72.2%, 100.0%]`**，`parseErrors: 0`）。固定 v0.5.1 旧答案的 2×2 消融原始 JSON 已随仓发布于 [`docs/calibration-ablation-v2x2.json`](./docs/calibration-ablation-v2x2.json)，详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
+> **方法论透明声明**：v0.6.0 的 36 题主表属于 **in-sample prompt iteration**（`blind-v2.0` → `blind-v3.0`），同步更换了裁判模型（`Qwen/Qwen2.5-72B-Instruct` → `zai-org/GLM-5.3-Flash`，`zai-org` 为智谱 GLM 系列别名）、且较 v0.5.1 存在 `22/36` 条 target 回答漂移。**纯 LLM `36/36` 更准；Hybrid `35/36` 是用 1 题精度（Q26）换 `-32.7%` token / `-31.4%` 延迟**，不宣称已达到 100% 泛化校准。固定 v0.5.1 36 题旧答案的 **3×2 同裁判单变量消融已补跑**（[`docs/calibration-ablation-3x2-qwen-v3.json`](./docs/calibration-ablation-3x2-qwen-v3.json)，`aggregate_only`，`responseModels: ["Qwen/Qwen2.5-72B-Instruct"]`）：同裁判 `Qwen` 从 `blind-v2.0` 升至 `blind-v3.0` 后，纯 LLM 由 `30/36 (83.3%)` 升至 **`33/36 (91.7%)`**，`unsupported` 召回由 **`0/6` 升至 `6/6`**；但配对 **McNemar 精确检验未达 0.05 显著性**（纯 LLM `v2 vs v3`：`b=3, c=6, p=0.5078`；新路由 Hybrid：`b=2, c=2, p=1.0`；`GLM-5.3-Flash+v3` 行复用自 v0.6.0 汇总，纯 LLM `35/36`，未计算 `Qwen-v3 vs GLM-v3` 配对 p 值）。`blind-v3.0` 冻结后另跑了一组独立的 10 题 **诊断性** out-of-sample 探针（[`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json)，非 benchmark，只跑一次），得分为 **`10/10`**（Wilson 95% CI **`[72.2%, 100.0%]`**，`parseErrors: 0`）。详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 
 ---
 
@@ -223,7 +223,8 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.4.0` — 初版校准流水线、`docs/production-report-demo.html`、`ARCHITECTURE.md`、4 屏展示页。
 - [x] `v0.5.0` — 移除金标泄漏、36 题跨家族盲评 Smoke Calibration（通过 `verify-calibration-gate.mjs` 原子发布 `docs/calibration-summary.json`）、`try/finally` 写恢复校验、Dify/Open WebUI SSE mapper 端到端单测、`verify-claims.mjs`、修复 `10000.0%` 汇率 Bug、`requirements-mock.txt`。
 - [x] `v0.6.0` — `blind-v3.0` 互斥盲评准则、加固 Hybrid 路由、10 题独立探针与冻结答案 2×2 消融。
-- [ ] `v0.7.0` — 可信度封版（全量派生门禁 + `verify-claims` 必备键 + LF 哈希、`executor` 超时写恢复修复、`judge` fail-closed + 通用 `required_fields` 离线反事实回归、McNemar 精确检验与 3×2 同裁判消融脚本、Docker 非 root 加固）。
+- [x] `v0.7.0` — 可信度封版（全量派生门禁 + `probe`/`ablation` 门禁 + `verify-claims` 必备键 + LF 哈希、`executor` 写前快照 fail-closed 与超时恢复修复、`judge` fail-closed + 通用 `required_fields` 离线反事实回归、McNemar 精确检验与实跑 `Qwen+blind-v3.0` 3×2 同裁判消融、Docker 非 root 加固）。
+- [ ] `v0.7.1` — 面试高命中能力包（`pass@k/pass^k` 可靠性诊断、多轮执行器 + 步骤级轨迹断言、30 题偏见/过度拒答探针、零依赖 HTTP+SQLite 外部靶场、DuckDB/Parquet 与实验性 OTel GenAI 导出）。
 
 ---
 

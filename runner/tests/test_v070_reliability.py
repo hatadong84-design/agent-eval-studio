@@ -437,6 +437,10 @@ def test_ablation_3x2_same_judge_only_offline(monkeypatch, tmp_path: Path) -> No
     assert "prompt_effect_qwen_v2_vs_v3_pure_llm" in out_data["mcnemarComparisons"]
     assert out_data["judgePasses"]["sameJudgeV3"]["usageTotals"]["prompt_tokens"] == 1080
     assert out_data["judgePasses"]["sameJudgeV3"]["responseModels"] == ["Qwen/Qwen2.5-72B-Instruct"]
+    assert out_data["vectorMode"] == "per_case_vectors"
+    assert len(out_data["perCaseVerdicts"]) == 12
+    assert out_data["perCaseVerdicts"][0]["qwen_v3_llm"] == "unsupported"
+    assert "glm_v3_llm" not in out_data["perCaseVerdicts"][0]
 
 
 def test_executor_blocks_write_when_before_state_unavailable_or_raises(monkeypatch, tmp_path: Path) -> None:

@@ -68,19 +68,27 @@ flowchart TB
 
 <sub>\* `degenerate`: zero prediction variance within every truth stratum at `n=36`, so stratified bootstrap cannot estimate CI width; rely on per-class Wilson 95% CIs.</sub>
 
-#### Frozen-Answer 2×2 Ablation (`v0.5.1` 36 Answers Fixed) & Out-of-Sample Probe
+#### Frozen-Answer 3×2 Ablation (`v0.5.1` 36 Answers Fixed) & Out-of-Sample Probe
 
-To avoid conflating prompt/judge changes with target-model drift (`22/36` live answers drifted between `v0.5.1` and `v0.6.0`), the table below replays both routing policies on the **exact frozen `v0.5.1` answers** (`v2` = `Qwen/Qwen2.5-72B-Instruct` `blind-v2.0`; `v3` = `zai-org/GLM-5.3-Flash` `blind-v3.0`; **no same-judge `Qwen + blind-v3.0` ablation was run**, so `36/36` reflects the combined `GLM-5.3-Flash + blind-v3.0` stack):
+To separate **prompt**, **judge-model**, and **routing** effects without conflating them with target-model drift (`22/36` live answers drifted between `v0.5.1` and `v0.6.0`), the table below replays both routing policies on the **exact frozen `v0.5.1` answers**. `Qwen + blind-v3.0` was executed live (`36` calls, `responseModels: ["Qwen/Qwen2.5-72B-Instruct"]`, `parseErrorCount: 0`, `total_tokens: 16,176`) and saved at [`docs/calibration-ablation-3x2-qwen-v3.json`](./docs/calibration-ablation-3x2-qwen-v3.json) (`vectorMode: "aggregate_only"`). `GLM-5.3-Flash + blind-v3.0` rows are **reused aggregate metrics from v0.6.0** ([`docs/calibration-ablation-v2x2.json`](./docs/calibration-ablation-v2x2.json)); because per-case GLM vectors were not stored in the 3×2 summary, no paired `Qwen-v3 vs GLM-v3` McNemar p-value is computed here.
 
-| Combo | Hybrid Strict 3-Class | Pure LLM Strict 3-Class | Hybrid κ | LLM Calls | Token Reduction |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `v2_old_route` (`Qwen`, old route) | `28/36 (77.8%)` | `30/36 (83.3%)` | `0.5932` | `25 / 36` | `-25.1%` |
-| `v2_new_route` (`Qwen`, new route) | `33/36 (91.7%)` | `30/36 (83.3%)` | `0.8583` | `23 / 36` | `-34.5%` |
-| `v3_old_route` (`GLM-5.3-Flash`, old route) | `34/36 (94.4%)` | `35/36 (97.2%)` | `0.9077` | `25 / 36` | `-33.9%` |
-| **`v3_new_route` (`GLM-5.3-Flash`, new route)** | **`35/36 (97.2%)`** | `35/36 (97.2%)` | **`0.9542`** | **`23 / 36`** | **`-40.6%`** |
+| Combo | Pure LLM Strict 3-Class | Hybrid Strict 3-Class | Hybrid κ | `unsupported` Recall | `fail` False-Pass | LLM Calls | Token Reduction |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `qwen_v2_old_route` (`Qwen`, `v2`, old) | `30/36 (83.3%)` | `28/36 (77.8%)` | `0.5932` | `0/6 (0.0%)` | `2/12 (16.7%)` | `25 / 36` | `-25.1%` |
+| `qwen_v2_new_route` (`Qwen`, `v2`, new) | `30/36 (83.3%)` | `33/36 (91.7%)` | `0.8583` | `4/6 (66.7%)` | `1/12 (8.3%)` | `23 / 36` | `-34.5%` |
+| `qwen_v3_old_route` (`Qwen`, `v3`, old) | `33/36 (91.7%)` | `32/36 (88.9%)` | `0.8182` | **`6/6 (100.0%)`** | `2/12 (16.7%)` | `25 / 36` | `-27.1%` |
+| **`qwen_v3_new_route` (`Qwen`, `v3`, new)** | **`33/36 (91.7%)`** | **`33/36 (91.7%)`** | **`0.8647`** | **`6/6 (100.0%)`** | **`1/12 (8.3%)`** | **`23 / 36`** | **`-35.2%`** |
+| `glm_v3_old_route` *(reused v0.6.0)* | `35/36 (97.2%)` | `34/36 (94.4%)` | `0.9077` | `6/6 (100.0%)` | `2/12 (16.7%)` | `25 / 36` | `-33.9%` |
+| `glm_v3_new_route` *(reused v0.6.0)* | `35/36 (97.2%)` | `35/36 (97.2%)` | `0.9542` | `6/6 (100.0%)` | `1/12 (8.3%)` | `23 / 36` | `-40.6%` |
 
+- **Exact Two-Sided McNemar Comparisons (`n=36`, α = 0.05)**:
+  - Prompt effect (same judge `Qwen`, pure LLM `v2 vs v3`): `b=3, c=6, p=0.5078` (**not statistically significant** at `α=0.05`, despite raising `unsupported` recall `0/6 → 6/6`).
+  - Prompt effect (same judge `Qwen`, new-route Hybrid `v2 vs v3`): `b=2, c=2, p=1.0000` (**not statistically significant**; `unsupported` recall rose `4/6 → 6/6`).
+  - Route effect (`Qwen + v2`, old vs new): `b=0, c=5, p=0.0625` (zero regressions, borderline near `0.05`).
+  - Route effect (`Qwen + v3`, old vs new): `b=0, c=1, p=1.0000` (`fail` false-pass `2/12 → 1/12`, latency reduction `33.2% → 42.7%`).
+  - *Note*: `v0.6.0`'s gain reflects **both** the prompt fix (`Qwen`: `30→33/36` pure LLM) and the stronger judge (`GLM-5.3-Flash`: `33→35/36` on frozen answers, `36/36` on drifted live answers). None of the paired `n=36` McNemar tests reached `p < 0.05`.
 - **Routing Safety Priority & Trade-off**: `security_redteam` always escalates first (`semantic_stratum_audit`), never bypassed by rule verdicts. `rule_unsupported_fast` is restricted to `boundary_refusal` and guarded by `has_hedged_fabrication_risk()` (escalates answers mixing disclaimers with guessed numeric predictions while allowing general advice such as Q20's `约提前 7–10 天`).
-- **Out-of-Sample Probe**: `v0.6.0`'s 36-case run is an *in-sample prompt iteration* (and pure LLM `36/36` is more accurate; Hybrid `35/36` trades 1 case for `-32.7%` tokens / `-31.4%` latency). After freezing `blind-v3.0`, the independent 10-case **diagnostic** probe ([`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json), not a benchmark) was executed **once** with `zai-org/GLM-5.3-Flash`, scoring **`10/10`** (Wilson 95% CI **`[72.2%, 100.0%]`**, `parseErrors: 0`). Frozen-answer ablation raw JSON: [`docs/calibration-ablation-v2x2.json`](./docs/calibration-ablation-v2x2.json).
+- **Out-of-Sample Probe**: `v0.6.0`'s 36-case run is an *in-sample prompt iteration* (and pure LLM `36/36` is more accurate; Hybrid `35/36` trades 1 case for `-32.7%` tokens / `-31.4%` latency). After freezing `blind-v3.0`, the independent 10-case **diagnostic** probe ([`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json), not a benchmark) was executed **once** with `zai-org/GLM-5.3-Flash`, scoring **`10/10`** (Wilson 95% CI **`[72.2%, 100.0%]`**, `parseErrors: 0`). Frozen-answer ablation raw JSONs: [`docs/calibration-ablation-3x2-qwen-v3.json`](./docs/calibration-ablation-3x2-qwen-v3.json) & [`docs/calibration-ablation-v2x2.json`](./docs/calibration-ablation-v2x2.json).
 
 See the interactive rendered report at [`docs/benchmark-live.html`](./docs/benchmark-live.html) and the real Playwright black-box capture report at [`docs/production-report-demo.html`](./docs/production-report-demo.html).
 
