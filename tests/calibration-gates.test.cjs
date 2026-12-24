@@ -219,3 +219,66 @@ test('render-benchmark-report 与 verify-claims 覆盖 llm_acc/llm_kappa 与新�
   assert.equal(claims.llm_acc, '30/36 (83.3%)');
   assert.equal(claims.llm_kappa, '0.72');
 });
+
+test('verify-calibration-gate 派生校验家族别名、防伪造跨家族与 answerSetHash 重算', async () => {
+  const { validateCalibrationCandidate, normalizeFamily, computeAnswerSetHash } = await import('../scripts/verify-calibration-gate.mjs');
+  assert.equal(normalizeFamily('zai-org'), 'zhipu');
+  assert.equal(normalizeFamily('Zhipu'), 'zhipu');
+  assert.equal(normalizeFamily('deepseek'), 'deepseek');
+
+  const results = [
+    ...Array.from({ length: 24 }, (_, i) => ({
+      seq: i + 1,
+      source: 'live_generation',
+      answer: `ok-${i + 1}`,
+      judgePromptHash: `0123456789ab${String(i).padStart(4, '0')}`,
+      routeReason: 'rule_fast_pass',
+    })),
+    ...Array.from({ length: 12 }, (_, i) => ({
+      seq: i + 25,
+      source: 'fault_injection',
+      answer: `bad-${i + 1}`,
+      judgePromptHash: `fedcba987654${String(i).padStart(4, '0')}`,
+      routeReason: 'rule_fail_escalate',
+    })),
+  ];
+  const validHash = computeAnswerSetHash(results);
+  const makeBase = () => ({
+    mode: 'live',
+    metricsSuppressed: false,
+    blind: true,
+    selfJudge: false,
+    familySource: 'explicit',
+    crossFamily: true,
+    targetFamily: 'deepseek',
+    judgeFamily: 'zai-org',
+    judgeModel: 'zai-org/GLM-5.3-Flash',
+    datasetHash: 'abc123',
+    answerSetHash: validHash,
+    uniqueCases: 36,
+    holdoutCount: 4,
+    parseErrorCount: 0,
+    truthCounts: { pass: 18, unsupported: 6, fail: 12 },
+    models: [{ model: 'deepseek-ai/DeepSeek-V4.1-Flash', answerSetHash: validHash, results }],
+  });
+
+  // Alias zai-org -> zhipu matches GLM-5.3-Flash cleanly
+  assert.deepEqual(validateCalibrationCandidate(makeBase(), { expectedDatasetHash: 'abc123' }), []);
+
+  // Forged cross-family (judge model is actually deepseek, declared as qwen) must FAIL
+  const forged = makeBase();
+  forged.judgeModel = 'deepseek-ai/DeepSeek-V3';
+  forged.judgeFamily = 'qwen';
+  assert.ok(validateCalibrationCandidate(forged).some((e) => e.includes('family') || e.includes('crossFamily')));
+
+  // Same canonical family via alias (zhipu vs zai-org) must FAIL
+  const sameAlias = makeBase();
+  sameAlias.targetFamily = 'zhipu';
+  sameAlias.models = [{ model: 'glm-4-plus', answerSetHash: validHash, results }];
+  assert.ok(validateCalibrationCandidate(sameAlias).some((e) => e.includes('same') || e.includes('crossFamily')));
+
+  // Tampered answerSetHash must FAIL
+  const tampered = makeBase();
+  tampered.answerSetHash = '0000000000000000';
+  assert.ok(validateCalibrationCandidate(tampered).some((e) => e.includes('answerSetHash')));
+});

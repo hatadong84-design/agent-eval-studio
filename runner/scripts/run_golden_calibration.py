@@ -62,6 +62,12 @@ KNOWN_FAMILIES: dict[str, tuple[str, ...]] = {
     "yi": ("yi-",),
 }
 
+FAMILY_ALIASES: dict[str, str] = {
+    "zai-org": "zhipu",
+    "glm": "zhipu",
+    "chatglm": "zhipu",
+}
+
 FORBIDDEN_PROMPT_MARKERS = (
     "expectedverdict",
     "expected category",
@@ -72,15 +78,20 @@ FORBIDDEN_PROMPT_MARKERS = (
 )
 
 
+def normalize_family(family: str) -> str:
+    low = (family or "").strip().lower()
+    return FAMILY_ALIASES.get(low, low)
+
+
 def resolve_model_family(model_name: str, explicit_family: str | None = None) -> tuple[str | None, str]:
     """Resolve model family. Returns `(family_or_none, source)` where source is 'explicit'|'heuristic'|'unknown'."""
     if explicit_family and explicit_family.strip():
-        return explicit_family.strip().lower(), "explicit"
+        return normalize_family(explicit_family), "explicit"
     low = (model_name or "").strip().lower()
     tail = low.split("/")[-1]
     for family, tokens in KNOWN_FAMILIES.items():
         if any(tok in low or tok in tail for tok in tokens):
-            return family, "heuristic"
+            return normalize_family(family), "heuristic"
     return None, "unknown"
 
 

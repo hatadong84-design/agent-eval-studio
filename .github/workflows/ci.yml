@@ -18,11 +18,26 @@ jobs:
           node-version: "20"
           cache: npm
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install Node dependencies
         run: npm ci
 
       - name: Open-source hygiene gate
         run: node scripts/check-open-source-hygiene.mjs --no-local-blocklist
+
+      - name: Verify published calibration integrity & structured claims
+        run: |
+          node scripts/verify-calibration-gate.mjs --candidate docs/calibration-summary.json --dry-run
+          node scripts/verify-claims.mjs
+
+      - name: Verify generated public artifacts are fresh
+        run: |
+          node scripts/render-benchmark-report.mjs
+          python scripts/build-demo-studio.py
+          git diff --exit-code docs/benchmark-live.html docs/index.html docs/demo-studio.html demo-studio.html
 
       - name: Typecheck server & client
         run: npm run type:check

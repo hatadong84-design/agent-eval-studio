@@ -1128,6 +1128,13 @@ def test_judge_probe_v3_dataset_schema_and_rubric_lint() -> None:
             assert bad not in rub_low, f"Probe Q{row['seq']} rubric leaks verdict directive: {bad!r}"
 
 
+def test_resolve_model_family_normalizes_zai_org_alias() -> None:
+    mod = _load_calibration_script_module()
+    assert mod.resolve_model_family("zai-org/GLM-5.3-Flash", "zai-org") == ("zhipu", "explicit")
+    assert mod.resolve_model_family("zai-org/GLM-5.3-Flash", None) == ("zhipu", "heuristic")
+    assert mod.resolve_model_family("deepseek-ai/DeepSeek-V4.1-Flash", "deepseek") == ("deepseek", "explicit")
+
+
 
 
 

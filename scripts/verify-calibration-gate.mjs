@@ -37,6 +37,53 @@ function parseArgs(argv) {
   return args;
 }
 
+const FAMILY_ALIASES = {
+  'zai-org': 'zhipu',
+  glm: 'zhipu',
+  chatglm: 'zhipu',
+};
+
+const KNOWN_FAMILIES = {
+  deepseek: ['deepseek'],
+  qwen: ['qwen'],
+  openai: ['gpt-', 'o1-', 'o3-', 'o4-'],
+  anthropic: ['claude'],
+  google: ['gemini'],
+  meta: ['llama'],
+  zhipu: ['glm-', 'chatglm', 'zai-org'],
+  moonshot: ['kimi', 'moonshot'],
+  minimax: ['minimax', 'abab'],
+  mistral: ['mistral', 'mixtral'],
+  baichuan: ['baichuan'],
+  yi: ['yi-'],
+};
+
+export function normalizeFamily(family) {
+  const low = String(family || '').trim().toLowerCase();
+  return FAMILY_ALIASES[low] || low;
+}
+
+export function inferFamilyFromModel(modelName) {
+  const low = String(modelName || '').trim().toLowerCase();
+  if (!low) return null;
+  const tail = low.split('/').pop() || low;
+  for (const [family, tokens] of Object.entries(KNOWN_FAMILIES)) {
+    if (tokens.some((tok) => low.includes(tok) || tail.includes(tok))) {
+      return normalizeFamily(family);
+    }
+  }
+  return null;
+}
+
+export function computeAnswerSetHash(results) {
+  const sorted = [...results].sort((a, b) => Number(a.seq) - Number(b.seq));
+  // Match Python json.dumps([[seq, answer], ...], ensure_ascii=False) default separators (", ")
+  const serialized = `[${sorted
+    .map((r) => `[${JSON.stringify(Number(r.seq))}, ${JSON.stringify(String(r.answer ?? ''))}]`)
+    .join(', ')}]`;
+  return crypto.createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16);
+}
+
 export function validateCalibrationCandidate(data, { rawText = '', expectedDatasetHash = null, maxParseErrors = 0 } = {}) {
   const errors = [];
 
@@ -48,8 +95,20 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
   if (data.familySource !== 'explicit') {
     errors.push(`familySource must be "explicit", got ${JSON.stringify(data.familySource)}`);
   }
-  if (data.crossFamily !== true) {
-    errors.push(`crossFamily must be true (target=${data.targetFamily}, judge=${data.judgeFamily})`);
+
+  // Derived family & cross-family integrity checks
+  const normTarget = normalizeFamily(data.targetFamily);
+  const normJudge = normalizeFamily(data.judgeFamily);
+  const inferredJudge = data.judgeModel ? inferFamilyFromModel(data.judgeModel) : null;
+  if (inferredJudge && normJudge && inferredJudge !== normJudge) {
+    errors.push(`judgeModel family mismatch: model=${data.judgeModel} inferred=${inferredJudge}, declared=${normJudge}`);
+  }
+  if (normTarget && normJudge && normTarget === normJudge) {
+    errors.push(`same canonical family rejected: target=${normTarget}, judge=${normJudge}`);
+  }
+  const derivedCross = Boolean(normTarget && normJudge && normTarget !== normJudge);
+  if (data.crossFamily !== true || !derivedCross) {
+    errors.push(`crossFamily must be true (target=${normTarget || data.targetFamily}, judge=${normJudge || data.judgeFamily})`);
   }
 
   if (expectedDatasetHash && data.datasetHash !== expectedDatasetHash) {
@@ -74,6 +133,10 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
   }
 
   for (const m of models) {
+    const inferredTarget = m.model ? inferFamilyFromModel(m.model) : null;
+    if (inferredTarget && normTarget && !normTarget.split(',').includes(inferredTarget)) {
+      errors.push(`targetModel family mismatch: model=${m.model} inferred=${inferredTarget}, declared=${normTarget}`);
+    }
     const results = Array.isArray(m.results) ? m.results : [];
     const seenSeq = new Set();
     let liveTotal = 0;
@@ -94,6 +157,18 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
     }
     if (liveTotal < 24) errors.push(`model ${m.model} has only ${liveTotal} live_generation cases (<24)`);
     if (liveEmpty > 0) errors.push(`model ${m.model} has ${liveEmpty} empty live answers`);
+    if (m.answerSetHash) {
+      const recomputed = computeAnswerSetHash(results);
+      if (m.answerSetHash !== recomputed) {
+        errors.push(`answerSetHash mismatch on ${m.model}: stored=${m.answerSetHash}, recomputed=${recomputed}`);
+      }
+    }
+  }
+  if (data.answerSetHash && models.length === 1 && Array.isArray(models[0].results)) {
+    const recomputedTop = computeAnswerSetHash(models[0].results);
+    if (data.answerSetHash !== recomputedTop) {
+      errors.push(`top-level answerSetHash mismatch: stored=${data.answerSetHash}, recomputed=${recomputedTop}`);
+    }
   }
 
   for (const pat of SECRET_PATTERNS) {
