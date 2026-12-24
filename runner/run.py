@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
@@ -23,6 +24,32 @@ from core.judge import judge_batch_db  # noqa: E402
 from core.quick_eval import run_quick_eval  # noqa: E402
 
 
+_SCRIPT_SUBCOMMANDS: dict[str, tuple[str, str]] = {
+    "calibrate": ("run_golden_calibration.py", "Run cross-family blind golden calibration"),
+    "ablation": ("run_ablation_2x2.py", "Run frozen-answer 2x2 / 3x2 calibration ablation"),
+    "probe": ("run_judge_probe.py", "Run out-of-sample blind judge prompt probe"),
+    "reliability": ("run_reliability_passk.py", "Run pass@k / pass^k reliability diagnostics"),
+    "multiturn": ("run_multiturn_eval.py", "Run multi-turn conversation & tool trajectory suite"),
+    "export-analytics": ("export_parquet_duckdb.py", "Export evaluation summary to Parquet / DuckDB JSONL"),
+}
+
+
+def _dispatch_script_subcommand(subcmd: str, rest: list[str]) -> int:
+    filename, _desc = _SCRIPT_SUBCOMMANDS[subcmd]
+    script_path = RUNNER_DIR / "scripts" / filename
+    if not script_path.is_file():
+        print(f"ERROR: script not found for subcommand '{subcmd}': {script_path}", file=sys.stderr)
+        return 2
+    mod_name = f"_aes_cli_{subcmd.replace('-', '_')}"
+    spec = importlib.util.spec_from_file_location(mod_name, script_path)
+    if spec is None or spec.loader is None:
+        print(f"ERROR: unable to load script module: {script_path}", file=sys.stderr)
+        return 2
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return int(mod.main(rest) or 0)
+
+
 def _parse_seqs(raw: str) -> list[int]:
     if not raw:
         return []
@@ -35,7 +62,7 @@ def main() -> int:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
 
-    parser = argparse.ArgumentParser(prog="runner")
+    parser = argparse.ArgumentParser(prog="runner", allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
 
     for cmd in ("run", "resume"):
@@ -79,7 +106,14 @@ def main() -> int:
         p.add_argument("--bright", type=int, default=0)
         p.add_argument("--json", action="store_true")
 
-    args = parser.parse_args()
+    for subcmd, (_filename, desc) in _SCRIPT_SUBCOMMANDS.items():
+        sub.add_parser(subcmd, add_help=False, allow_abbrev=False, help=desc)
+
+    args, rest = parser.parse_known_args()
+    if args.command in _SCRIPT_SUBCOMMANDS:
+        return _dispatch_script_subcommand(args.command, rest)
+    if rest:
+        parser.error(f"unrecognized arguments: {' '.join(rest)}")
 
     if args.command in ("run", "resume"):
         result = execute_batch(

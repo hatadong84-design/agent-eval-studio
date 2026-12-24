@@ -99,6 +99,50 @@ export function checkMissingClaims(found, requiredKeys) {
   return (requiredKeys || []).filter((k) => !(k in found));
 }
 
+export function checkVersionAndTestCounts({
+  packageVersion = '',
+  readmeEn = '',
+  readmeCn = '',
+  changelog = '',
+  buildScript = '',
+  indexHtml = '',
+} = {}) {
+  const errors = [];
+  const pkgVer = String(packageVersion || '').trim();
+  if (!pkgVer) {
+    errors.push('package.json missing version');
+  } else {
+    const enMatch = String(readmeEn).match(/release-v(\d+\.\d+\.\d+)/);
+    const cnMatch = String(readmeCn).match(/release-v(\d+\.\d+\.\d+)/);
+    const clMatch = String(changelog).match(/^##\s+\[(\d+\.\d+\.\d+)\]/m);
+    if (!enMatch || enMatch[1] !== pkgVer) {
+      errors.push(`README.md release badge (${enMatch?.[1] || 'missing'}) != package.json version (${pkgVer})`);
+    }
+    if (!cnMatch || cnMatch[1] !== pkgVer) {
+      errors.push(`README_CN.md release badge (${cnMatch?.[1] || 'missing'}) != package.json version (${pkgVer})`);
+    }
+    if (!clMatch || clMatch[1] !== pkgVer) {
+      errors.push(`CHANGELOG.md latest release (${clMatch?.[1] || 'missing'}) != package.json version (${pkgVer})`);
+    }
+  }
+
+  const nodeMatch = String(buildScript).match(/TEST_COUNT_NODE\s*=\s*(\d+)/);
+  const pyMatch = String(buildScript).match(/TEST_COUNT_PYTHON\s*=\s*(\d+)/);
+  if (nodeMatch && pyMatch) {
+    const nNode = Number(nodeMatch[1]);
+    const nPy = Number(pyMatch[1]);
+    const total = nNode + nPy;
+    const expectedSnippet = `${total} 条自动化测试`;
+    const expectedBreakdown = `Node ${nNode} + Python ${nPy}`;
+    if (!String(indexHtml).includes(expectedSnippet) || !String(indexHtml).includes(expectedBreakdown)) {
+      errors.push(
+        `docs/index.html test count mismatch: expected "${expectedSnippet}" and "${expectedBreakdown}" from build-demo-studio.py`,
+      );
+    }
+  }
+  return errors;
+}
+
 function main() {
   const calPath = path.join(ROOT, 'docs/calibration-summary.json');
   if (!fs.existsSync(calPath)) {
@@ -151,6 +195,33 @@ function main() {
         errors.push(`${rel} [CLAIM:${k}]: got "${v}", expected "${expected[k]}"`);
       }
     }
+  }
+
+  const pkgPath = path.join(ROOT, 'package.json');
+  const buildPath = path.join(ROOT, 'scripts/build-demo-studio.py');
+  const indexPath = path.join(ROOT, 'docs/index.html');
+  const clPath = path.join(ROOT, 'CHANGELOG.md');
+  const enPath = path.join(ROOT, 'README.md');
+  const cnPath = path.join(ROOT, 'README_CN.md');
+  if (
+    fs.existsSync(pkgPath) &&
+    fs.existsSync(buildPath) &&
+    fs.existsSync(indexPath) &&
+    fs.existsSync(clPath) &&
+    fs.existsSync(enPath) &&
+    fs.existsSync(cnPath)
+  ) {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    errors.push(
+      ...checkVersionAndTestCounts({
+        packageVersion: pkg.version,
+        readmeEn: fs.readFileSync(enPath, 'utf8'),
+        readmeCn: fs.readFileSync(cnPath, 'utf8'),
+        changelog: fs.readFileSync(clPath, 'utf8'),
+        buildScript: fs.readFileSync(buildPath, 'utf8'),
+        indexHtml: fs.readFileSync(indexPath, 'utf8'),
+      }),
+    );
   }
 
   if (errors.length > 0) {

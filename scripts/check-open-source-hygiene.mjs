@@ -38,6 +38,7 @@ const TEXT_EXTENSIONS = new Set([
   '.mjs',
   '.cjs',
   '.json',
+  '.jsonl',
   '.sql',
   '.md',
   '.html',

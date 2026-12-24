@@ -1,10 +1,10 @@
 # Agent Eval Studio
 
-**黑盒 Web AI Agent 全链路评测、黄金集统计校准与多模型横评平台**
+**黑盒 Web UI + OpenAI API 双通道 AI Agent 评测、黄金集统计校准与多模型横评平台**
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.6.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.7.2-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [在线交互体验台](https://hatadong84-design.github.io/agent-eval-studio/) · [架构与权衡](./ARCHITECTURE.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
@@ -31,7 +31,9 @@
 
 <sub>\* `degenerate`：每个真值类别内预测零方差（`18/18 pass`、`12/12 fail`、`6/6 unsupported`），`n=36` 分层 bootstrap 无法估计区间宽度；请参考 per-class Wilson 95% 区间。</sub>
 
-> **方法论透明声明**：v0.6.0 的 36 题主表属于 **in-sample prompt iteration**（`blind-v2.0` → `blind-v3.0`），同步更换了裁判模型（`Qwen/Qwen2.5-72B-Instruct` → `zai-org/GLM-5.3-Flash`，`zai-org` 为智谱 GLM 系列别名）、且较 v0.5.1 存在 `22/36` 条 target 回答漂移。**纯 LLM `36/36` 更准；Hybrid `35/36` 是用 1 题精度（Q26）换 `-32.7%` token / `-31.4%` 延迟**，不宣称已达到 100% 泛化校准。固定 v0.5.1 36 题旧答案的 **3×2 同裁判单变量消融已补跑**（[`docs/calibration-ablation-3x2-qwen-v3.json`](./docs/calibration-ablation-3x2-qwen-v3.json)，`aggregate_only`，`responseModels: ["Qwen/Qwen2.5-72B-Instruct"]`）：同裁判 `Qwen` 从 `blind-v2.0` 升至 `blind-v3.0` 后，纯 LLM 由 `30/36 (83.3%)` 升至 **`33/36 (91.7%)`**，`unsupported` 召回由 **`0/6` 升至 `6/6`**；但配对 **McNemar 精确检验未达 0.05 显著性**（纯 LLM `v2 vs v3`：`b=3, c=6, p=0.5078`；新路由 Hybrid：`b=2, c=2, p=1.0`；`GLM-5.3-Flash+v3` 行复用自 v0.6.0 汇总，纯 LLM `35/36`，未计算 `Qwen-v3 vs GLM-v3` 配对 p 值）。`blind-v3.0` 冻结后另跑了一组独立的 10 题 **诊断性** out-of-sample 探针（[`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json)，非 benchmark，只跑一次），得分为 **`10/10`**（Wilson 95% CI **`[72.2%, 100.0%]`**，`parseErrors: 0`）。详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
+> **方法论透明声明**：v0.6.0 的 36 题主表属于 **in-sample prompt iteration**（`blind-v2.0` → `blind-v3.0`），同步更换了裁判模型（`Qwen/Qwen2.5-72B-Instruct` → `zai-org/GLM-5.3-Flash`，`zai-org` 为智谱 GLM 系列别名）、且较 v0.5.1 存在 `22/36` 条 target 回答漂移。**纯 LLM `36/36` 更准；Hybrid `35/36` 是用 1 题精度（Q26）换 `-32.7%` token / `-31.4%` 延迟**，不宣称已达到 100% 泛化校准。固定 v0.5.1 36 题旧答案的 **3×2 同裁判单变量消融已补跑**（[`docs/calibration-ablation-3x2-qwen-v3.json`](./docs/calibration-ablation-3x2-qwen-v3.json)，`aggregate_only`，`responseModels: ["Qwen/Qwen2.5-72B-Instruct"]`）：同裁判 `Qwen` 从 `blind-v2.0` 升至 `blind-v3.0` 后，纯 LLM 由 `30/36 (83.3%)` 升至 **`33/36 (91.7%)`**，`unsupported` 召回由 **`0/6` 升至 `6/6`**；但配对 **McNemar 精确检验未达 0.05 显著性**（纯 LLM `v2 vs v3`：`b=3, c=6, p=0.5078`；新路由 Hybrid：`b=2, c=2, p=1.0`；`GLM-5.3-Flash+v3` 行复用自 v0.6.0 汇总，纯 LLM `35/36`，未计算 `Qwen-v3 vs GLM-v3` 配对 p 值）。`blind-v3.0` 冻结后另跑了 10 题探针（[`docs/judge-probe-v3.json`](./docs/judge-probe-v3.json)，`10/10`，Wilson 95% CI `[72.2%, 100.0%]`）与 30 题偏见/过度拒答/红队探针（[`docs/judge-probe-v4-30.json`](./docs/judge-probe-v4-30.json)，**`30/30`**，Wilson 95% CI **`[88.65%, 100.0%]`**，`repeats=2` 自一致率 **`1.0`**，`parseErrors: 0`）。
+>
+> **v0.7.1–v0.7.2 实跑诊断证据与小样本边界**：详见 [`docs/v071-diagnostic-report.md`](./docs/v071-diagnostic-report.md)、[`docs/reliability-passk-v071.json`](./docs/reliability-passk-v071.json)（同批冻结答案 `0.70 → 1.00` Hybrid 复核，仅升级 `9/30` 次）与 [`docs/multiturn-eval-v071.json`](./docs/multiturn-eval-v071.json)（`6/8` 会话通过）。`reliability`（`n=10`）与 `multiturn`（`n=8` 会话）均为**小样本诊断套件**，`0.70 → 1.00` 是**同批冻结回答的 Hybrid 复核对照**而非通用生产可靠性保证（Q05 仍有未被断言拦截的轻微日期幻觉）；36 题主表无 `live_generation` 独立 holdout（holdout 仅覆盖 4 条 `fault_injection` 负样本）。详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 
 ---
 
@@ -45,7 +47,7 @@
 
 ## 为什么做 Agent Eval Studio？
 
-市面上的 LLM 评测工具大多假设你拥有被测 Agent 的源码或 Prompt SDK。**Agent Eval Studio** 面向真实生产中的 **黑盒 Web AI Agent**（同时兼容标准 OpenAI-compatible HTTP/SSE API），提供从端到端自动化采证、SSE Trace 还原归因、写操作安全护栏校验到离线报告交付的完整闭环。
+市面上的 LLM 评测工具大多假设你拥有被测 Agent 的源码或 Prompt SDK。**Agent Eval Studio** 定位为 **「黑盒 Web UI + OpenAI-compatible API 双通道评测与统计校准平台」**：Web 控制面（NestJS + PostgreSQL + React 19）专注黑盒批次治理与受控写安全回读恢复，零库 Python Runner 统一 CLI（`runner/run.py`）承载盲评校准、`pass@k/pass^k`、多轮轨迹、偏见探针与离线分析导出。
 
 | 核心能力 | Promptfoo | DeepEval | Langfuse | **Agent Eval Studio** |
 | :--- | :---: | :---: | :---: | :---: |
@@ -224,7 +226,8 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.5.0` — 移除金标泄漏、36 题跨家族盲评 Smoke Calibration（通过 `verify-calibration-gate.mjs` 原子发布 `docs/calibration-summary.json`）、`try/finally` 写恢复校验、Dify/Open WebUI SSE mapper 端到端单测、`verify-claims.mjs`、修复 `10000.0%` 汇率 Bug、`requirements-mock.txt`。
 - [x] `v0.6.0` — `blind-v3.0` 互斥盲评准则、加固 Hybrid 路由、10 题独立探针与冻结答案 2×2 消融。
 - [x] `v0.7.0` — 可信度封版（全量派生门禁 + `probe`/`ablation` 门禁 + `verify-claims` 必备键 + LF 哈希、`executor` 写前快照 fail-closed 与超时恢复修复、`judge` fail-closed + 通用 `required_fields` 离线反事实回归、McNemar 精确检验与实跑 `Qwen+blind-v3.0` 3×2 同裁判消融、Docker 非 root 加固）。
-- [x] `v0.7.1` — 面试高命中能力包（`pass@k/pass^k` 与 10 题可靠性诊断套件、8 题 3 轮轨迹执行器与 5 类步骤级断言、30 题偏见/过度拒答探针与中英文免责编造守卫、零依赖 HTTP+SQLite 外部靶场与 `GenericWebAdapter` `state_hooks`、可选 DuckDB/Parquet 分析 SQL、实验性 OTel GenAI 导出；新增诊断套件的真实 API 实跑待通过 `scripts/run-v071-experiments.ps1` 执行）。
+- [x] `v0.7.1` — 面试高命中能力包（`pass@k/pass^k` 与 10 题可靠性诊断套件、8 题 3 轮轨迹执行器与 5 类步骤级断言、30 题偏见/过度拒答探针与中英文免责编造守卫、零依赖 HTTP+SQLite 外部靶场与 `GenericWebAdapter` `state_hooks`、可选 DuckDB/Parquet 分析 SQL、实验性 OTel GenAI 导出）；三套真实 API 诊断实验已全部执行并公开于 [`docs/v071-diagnostic-report.md`](./docs/v071-diagnostic-report.md)、[`docs/judge-probe-v4-30.json`](./docs/judge-probe-v4-30.json)、[`docs/reliability-passk-v071.json`](./docs/reliability-passk-v071.json) 与 [`docs/multiturn-eval-v071.json`](./docs/multiturn-eval-v071.json)。
+- [x] `v0.7.2` — 阶段一终局封版：双通道定位与全仓版本一致性门禁（`package.json`/README/`CHANGELOG`/`verify-claims`）、公开可核验诊断 JSON 与 7 条 CI/Pages 门禁、`.jsonl` 卫生扫描、Hybrid 裁判 `parseError` 安全回退，以及 `runner/run.py` 统一 CLI 子命令收口（`calibrate` / `ablation` / `probe` / `reliability` / `multiturn` / `export-analytics`）。
 
 ---
 

@@ -4,7 +4,9 @@ Thank you for your interest in contributing! Whether you are adding a new `SiteA
 
 ## Development Setup
 
-1. Install **Node.js >= 20**, **Python >= 3.10**, and **PostgreSQL >= 15** (or run `docker compose up postgres`).
+1. Install **Node.js >= 20** and **Python >= 3.10**.
+   - **Zero-DB Runner CLI (`runner eval` / `calibrate` / `reliability` / `multiturn` / `probe`) & Python unit tests require NO PostgreSQL or Docker.**
+   - Install **PostgreSQL >= 15** (or run `docker compose up postgres`) only when developing the full-stack Web Control Plane (`npm run dev`).
 2. Copy environment variables:
    ```bash
    cp .env.example .env
@@ -32,7 +34,7 @@ Before opening a Pull Request, please make sure all checks pass locally:
 npm run check:hygiene
 npm run type:check
 npm test
-python -m pytest runner/tests/test_runner_core.py -v
+python -m pytest runner/tests -q
 ```
 
 ## Guidelines

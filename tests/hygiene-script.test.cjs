@@ -95,3 +95,30 @@ test('hygiene 脚本在无本地词表与 --no-local-blocklist 模式下均可�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('hygiene 脚本能扫描 .jsonl 数据集中的密钥与自定义词表且绝不回显明文', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aes-hygiene-jsonl-'));
+  try {
+    const fakeSecret = ['sk', 'live', '9876543210fedcba98765432'].join('-');
+    const customTerm = 'PrivateVendorAlpha88';
+    fs.writeFileSync(
+      path.join(tmpDir, 'cases.jsonl'),
+      JSON.stringify({ seq: 1, content: `key=${fakeSecret} vendor=${customTerm}` }) + '\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.hygiene-blocklist.local.json'),
+      JSON.stringify({ categories: { custom: [customTerm] } }),
+      'utf8',
+    );
+    const res = runHygiene(tmpDir);
+    assert.equal(res.status, 1);
+    const combined = `${res.stdout}\n${res.stderr}`;
+    assert.match(combined, /\[SECRET_PREFIX\]/);
+    assert.match(combined, /\[BLOCKLIST:CUSTOM\]/);
+    assert.ok(!combined.includes(fakeSecret));
+    assert.ok(!combined.includes(customTerm));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

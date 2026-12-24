@@ -1091,6 +1091,58 @@ def test_reliability_rejudge_rule_mode_and_mock_hybrid_no_key_required(monkeypat
     assert rel_mod.main(["--dataset", str(ds_rel), "--mode", "mock", "--judge-mode", "hybrid", "--k", "1", "--out", str(tmp_path / "o2.json")]) == 0
 
 
+def test_unified_runner_cli_subcommands_and_unknown_arg_guard(tmp_path: Path) -> None:
+    """v0.7.2: runner/run.py dispatches 6 diagnostic scripts via parse_known_args without swallowing legacy errors."""
+    import subprocess
+
+    run_py = str(RUNNER_DIR / "run.py")
+    for subcmd in ("calibrate", "ablation", "probe", "reliability", "multiturn", "export-analytics"):
+        proc = subprocess.run(
+            [sys.executable, run_py, subcmd, "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=str(REPO_ROOT),
+        )
+        assert proc.returncode == 0, f"{subcmd} --help failed: {proc.stderr}"
+        assert "usage:" in proc.stdout.lower()
+
+    # End-to-end passthrough preserving flags order
+    rel_out = tmp_path / "cli-rel.json"
+    p_rel = subprocess.run(
+        [sys.executable, run_py, "reliability", "--k", "3", "--mode", "mock", "--out", str(rel_out)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=str(REPO_ROOT),
+    )
+    assert p_rel.returncode == 0, p_rel.stderr
+    assert json.loads(rel_out.read_text(encoding="utf-8"))["summary"]["k"] == 3
+
+    mt_out = tmp_path / "cli-mt.json"
+    p_mt = subprocess.run(
+        [sys.executable, run_py, "multiturn", "--mode", "mock", "--out", str(mt_out)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=str(REPO_ROOT),
+    )
+    assert p_mt.returncode == 0, p_mt.stderr
+    assert json.loads(mt_out.read_text(encoding="utf-8"))["passedSessions"] == 8
+
+    # Legacy command with typo flag must NOT be silently swallowed -> exit code 2
+    p_bad = subprocess.run(
+        [sys.executable, run_py, "eval", "--dataset", str(REPO_ROOT / "datasets" / "demo-agent.jsonl"), "--adaptr", "mock"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=str(REPO_ROOT),
+    )
+    assert p_bad.returncode == 2
+    assert "unrecognized arguments" in p_bad.stderr
+
+
+
 
 
 

@@ -2,9 +2,21 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.7.2] - 2026-12-24 (Stage 1 Final Hardening · Dual-Channel Positioning, Public Diagnostic Evidence & Unified CLI)
+
+### Added
+- **Auditable public `v0.7.1` diagnostic artifacts (`docs/reliability-passk-v071.json`, `docs/multiturn-eval-v071.json`, `docs/judge-probe-v4-30.json`, `docs/v071-diagnostic-report.md`, `scripts/export-v071-public-diagnostics.py`)**: published the 30-case blind probe (`30/30`, Wilson 95% CI `[88.65%, 100.0%]`, `repeats=2` self-consistency `1.0`, `parseErrors: 0`), zero-redaction multi-turn trajectory JSON (`6/8`), and minimal allowlisted-redaction reliability Hybrid rejudge JSON (`0.70 → 1.00`, `9/30` escalated calls, verified non-fallback `judgeParseError: false` / `judgeParseErrorCount: 0` backfill).
+- **Extended release & hygiene gates (`scripts/verify-calibration-gate.mjs`, `scripts/verify-claims.mjs`, `scripts/check-open-source-hygiene.mjs`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`)**: added ESM `validateReliabilityArtifact` (with explicit `t.rulePassed != null` fallback for `ruleSummary`), `validateMultiturnArtifact` (`live` & `offline_replay`), `checkVersionAndTestCounts` (enforcing parity across `package.json`, README badges, `CHANGELOG.md`, and showcase HTML), and `.jsonl` scanning in `check-open-source-hygiene.mjs`.
+- **Unified Python Runner CLI (`runner/run.py`)**: added `calibrate`, `ablation`, `probe`, `reliability`, `multiturn`, and `export-analytics` subcommands via `parse_known_args()` + `importlib.util.spec_from_file_location` with strict unknown-argument errors preserved for legacy commands.
+- **Hybrid judge `parseError` fallback & accurate API-key checks (`runner/scripts/run_reliability_passk.py`, `runner/scripts/run_multiturn_eval.py`)**: judge formatting/parse errors now fall back to the rule verdict (`judgeFallbackToRule: true`) instead of polluting target-model metrics, and offline/mock paths no longer demand `LLM_API_KEY`.
+- **Tests**: expanded to **160 automated tests** (**98 Node + 62 Python**).
+
+### Changed
+- **Dual-channel positioning & documentation parity (`package.json`, `README.md`, `README_CN.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`)**: aligned version metadata to `0.7.2`, clarified the dual-channel (**Black-box Web UI + OpenAI-compatible API**) positioning and Control-Plane vs. Unified Runner CLI split, removed stale "live API runs pending" copy, and clarified zero-DB Runner CLI setup.
+
 ## [0.7.1] - 2026-12-24 (Milestone B · High-Impact Capability Pack)
 
-> Note: All live LLM API runs for the new diagnostic suites (`reliability-passk-10`, `multiturn-trajectory-8`, `judge-prompt-probe-v4-30`) are **NOT yet executed** (`scripts/run-v071-experiments.ps1` provided for local hidden-key runs). Published `docs/calibration-summary.json` remains unchanged.
+> Note: All live LLM API runs for the new diagnostic suites (`reliability-passk-10`, `multiturn-trajectory-8`, `judge-prompt-probe-v4-30`) are **NOT yet executed** (`scripts/run-v071-experiments.ps1` provided for local hidden-key runs). Published `docs/calibration-summary.json` remains unchanged. *(Post-release update, v0.7.2: all three diagnostic suites have since been executed live — see `docs/v071-diagnostic-report.md`.)*
 
 ### Added
 - **Non-deterministic reliability diagnostics (`runner/core/calibration.py`, `datasets/reliability-passk-10.jsonl`, `runner/scripts/run_reliability_passk.py`)**: Chen et al. unbiased `pass@k`, `pass^k` (both empirical `(c/n)^k` and unbiased `C(c,k)/C(n,k)`), flip rate, per-case latency/token spread (`min/p50/max/std`), explicit `k <= n` validation, and `temperature=0.0` (infra non-determinism) vs `0.3` (sampling variance) distinction (`diagnosticOnly: true`).

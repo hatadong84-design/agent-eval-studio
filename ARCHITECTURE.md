@@ -1,6 +1,11 @@
 # Architecture & Engineering Trade-offs
 
-> This document summarizes the core architectural decisions behind **Agent Eval Studio** for contributors, platform engineers, and technical reviewers.
+> This document summarizes the core architectural decisions behind **Agent Eval Studio** — a **dual-channel AI Agent evaluation & statistical calibration platform** (Black-box Web UI + OpenAI-compatible API) — for contributors, platform engineers, and technical reviewers.
+
+### Dual-Layer Responsibility Split (Control Plane vs. Unified Runner CLI)
+
+- **Web Control Plane (`server/` + `client/`, NestJS + PostgreSQL 23 tables + React 19)**: governs black-box Playwright batch scheduling, site locks, worker leases, controlled write-safety workflows, and team-facing HTML report delivery.
+- **Unified Zero-DB Runner CLI (`runner/run.py`)**: provides a single entrypoint for zero-DB evaluation (`eval`) and all statistical/diagnostic suites (`calibrate`, `ablation`, `probe`, `reliability`, `multiturn`, `export-analytics`), avoiding coupling experimental calibration suites to the 23-table PostgreSQL schema.
 
 ---
 

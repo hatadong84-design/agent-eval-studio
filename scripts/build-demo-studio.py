@@ -21,8 +21,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_HTML_BYTES = 1_572_864  # 1.5 MB
-TEST_COUNT_NODE = 95
-TEST_COUNT_PYTHON = 61
+TEST_COUNT_NODE = 98
+TEST_COUNT_PYTHON = 62
 TEST_COUNT_TOTAL = TEST_COUNT_NODE + TEST_COUNT_PYTHON
 PNG_DATA_URL_RE = re.compile(r"^data:image/png;base64,[A-Za-z0-9+/=]+$")
 

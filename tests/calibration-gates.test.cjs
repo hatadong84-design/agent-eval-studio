@@ -457,3 +457,101 @@ test('verify-calibration-gate 校验 probe 与 ablation JSON 结构及密钥泄�
   const badAblation = { ...ablation, ablation2x2: {} };
   assert.ok(validateAblationArtifact(badAblation, { rawText: JSON.stringify(badAblation) }).some((e) => e.includes('ablation')));
 });
+
+test('verify-calibration-gate 派生校验 reliability 与 multiturn 公开诊断 JSON（含 rulePassed 空值回退）', async () => {
+  const {
+    validateReliabilityArtifact,
+    validateMultiturnArtifact,
+    computeLfSha256Short,
+  } = await import('../scripts/verify-calibration-gate.mjs');
+
+  const relPath = path.join(process.cwd(), 'docs/reliability-passk-v071.json');
+  const relRaw = fs.readFileSync(relPath, 'utf8');
+  const relData = JSON.parse(relRaw);
+  const relDsHash = computeLfSha256Short(
+    fs.readFileSync(path.join(process.cwd(), 'datasets/reliability-passk-10.jsonl')),
+  );
+  assert.deepEqual(
+    validateReliabilityArtifact(relData, { rawText: relRaw, expectedDatasetHash: relDsHash }),
+    [],
+  );
+
+  // Tampered summary / ruleSummary / judgeParseErrorCount / datasetHash / mock / secret must FAIL
+  const badSummary = structuredClone(relData);
+  badSummary.summary.meanPassPowerKUnbiased = 0.5;
+  assert.ok(
+    validateReliabilityArtifact(badSummary, { rawText: JSON.stringify(badSummary), expectedDatasetHash: relDsHash }).some((e) =>
+      e.includes('meanPassPowerKUnbiased'),
+    ),
+  );
+
+  const badRuleSummary = structuredClone(relData);
+  badRuleSummary.ruleSummary.meanPassAt1 = 0.99;
+  assert.ok(
+    validateReliabilityArtifact(badRuleSummary, { rawText: JSON.stringify(badRuleSummary), expectedDatasetHash: relDsHash }).some((e) =>
+      e.includes('ruleSummary'),
+    ),
+  );
+
+  const badParseErr = structuredClone(relData);
+  badParseErr.judgeParseErrorCount = 1;
+  assert.ok(
+    validateReliabilityArtifact(badParseErr, { rawText: JSON.stringify(badParseErr), expectedDatasetHash: relDsHash }).some((e) =>
+      e.includes('judgeParseErrorCount'),
+    ),
+  );
+
+  const badDsHash = structuredClone(relData);
+  assert.ok(
+    validateReliabilityArtifact(badDsHash, { rawText: relRaw, expectedDatasetHash: '0000000000000000' }).some((e) =>
+      e.includes('datasetHash'),
+    ),
+  );
+
+  const mtPath = path.join(process.cwd(), 'docs/multiturn-eval-v071.json');
+  const mtRaw = fs.readFileSync(mtPath, 'utf8');
+  const mtData = JSON.parse(mtRaw);
+  assert.deepEqual(validateMultiturnArtifact(mtData, { rawText: mtRaw }), []);
+
+  const badMt = structuredClone(mtData);
+  badMt.passedSessions = 8;
+  assert.ok(
+    validateMultiturnArtifact(badMt, { rawText: JSON.stringify(badMt) }).some((e) => e.includes('passedSessions')),
+  );
+
+  const badOffline = structuredClone(mtData);
+  badOffline.mode = 'offline_replay';
+  assert.ok(
+    validateMultiturnArtifact(badOffline, { rawText: JSON.stringify(badOffline) }).some((e) => e.includes('modelCallsMade')),
+  );
+
+  const fakeKey = ['sk', 'proj', 'b'.repeat(32)].join('-');
+  assert.ok(
+    validateMultiturnArtifact(mtData, { rawText: `${mtRaw} ${fakeKey}` }).some((e) => e.includes('secret')),
+  );
+});
+
+test('verify-claims checkVersionAndTestCounts 纯函数校验版本与展示页测试总数一致', async () => {
+  const { checkVersionAndTestCounts } = await import('../scripts/verify-claims.mjs');
+  const okErrs = checkVersionAndTestCounts({
+    packageVersion: '0.7.2',
+    readmeEn: '[![Release](https://img.shields.io/badge/release-v0.7.2-green.svg)](./CHANGELOG.md)',
+    readmeCn: '[![Release](https://img.shields.io/badge/release-v0.7.2-green.svg)](./CHANGELOG.md)',
+    changelog: '# Changelog\n\n## [Unreleased]\n\n## [0.7.2] - 2026-12-24\n',
+    buildScript: 'TEST_COUNT_NODE = 98\nTEST_COUNT_PYTHON = 63\n',
+    indexHtml: '<span><strong>161 条自动化测试</strong>（Node 98 + Python 63）</span>',
+  });
+  assert.deepEqual(okErrs, []);
+
+  const badErrs = checkVersionAndTestCounts({
+    packageVersion: '0.7.2',
+    readmeEn: '[![Release](https://img.shields.io/badge/release-v0.6.0-green.svg)](./CHANGELOG.md)',
+    readmeCn: '[![Release](https://img.shields.io/badge/release-v0.7.2-green.svg)](./CHANGELOG.md)',
+    changelog: '# Changelog\n\n## [0.7.1] - 2026-12-24\n',
+    buildScript: 'TEST_COUNT_NODE = 98\nTEST_COUNT_PYTHON = 63\n',
+    indexHtml: '<span><strong>152 条自动化测试</strong>（Node 95 + Python 57）</span>',
+  });
+  assert.ok(badErrs.some((e) => e.includes('README.md')));
+  assert.ok(badErrs.some((e) => e.includes('CHANGELOG.md')));
+  assert.ok(badErrs.some((e) => e.includes('161')));
+});

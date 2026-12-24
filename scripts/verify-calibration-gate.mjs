@@ -21,6 +21,7 @@ function parseArgs(argv) {
   const args = {
     candidate: path.join(ROOT, 'reports/calibration/calibration-summary.candidate.json'),
     dataset: path.join(ROOT, 'datasets/agent-eval-calibration-36.jsonl'),
+    datasetExplicit: false,
     out: path.join(ROOT, 'docs/calibration-summary.json'),
     kind: 'calibration',
     dryRun: false,
@@ -31,7 +32,10 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--candidate' && argv[i + 1]) args.candidate = path.resolve(argv[++i]);
-    else if (a === '--dataset' && argv[i + 1]) args.dataset = path.resolve(argv[++i]);
+    else if (a === '--dataset' && argv[i + 1]) {
+      args.dataset = path.resolve(argv[++i]);
+      args.datasetExplicit = true;
+    }
     else if (a === '--out' && argv[i + 1]) args.out = path.resolve(argv[++i]);
     else if (a === '--kind' && argv[i + 1]) args.kind = String(argv[++i]).trim().toLowerCase();
     else if (a === '--dry-run') args.dryRun = true;
@@ -96,6 +100,117 @@ export function computeLfSha256Short(buf) {
 }
 
 const HEX16_RE = /^[0-9a-f]{16}$/i;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+
+function comb(n, k) {
+  if (k < 0 || k > n) return 0;
+  if (k === 0 || k === n) return 1;
+  let r = 1;
+  const kk = Math.min(k, n - k);
+  for (let i = 1; i <= kk; i += 1) {
+    r = (r * (n - kk + i)) / i;
+  }
+  return r;
+}
+
+function approxEq(a, b, tol = 1e-4) {
+  return Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) <= tol;
+}
+
+function validateRedactionMetadata(data, errors, label) {
+  if (data.sourceSha256 !== undefined && data.sourceSha256 !== null) {
+    if (!HEX64_RE.test(String(data.sourceSha256))) {
+      errors.push(`${label} sourceSha256 must be 64-char lowercase hex, got ${JSON.stringify(data.sourceSha256)}`);
+    }
+  }
+  if (data.redacted === true) {
+    if (!(Number(data.redactedMatches) > 0)) {
+      errors.push(`${label} redacted=true requires redactedMatches > 0`);
+    }
+    if (!Array.isArray(data.redactedPaths) || data.redactedPaths.length === 0) {
+      errors.push(`${label} redacted=true requires non-empty redactedPaths`);
+    }
+  } else if (data.redacted === false) {
+    if (Number(data.redactedMatches || 0) !== 0) {
+      errors.push(`${label} redacted=false requires redactedMatches === 0`);
+    }
+    if (Array.isArray(data.redactedPaths) && data.redactedPaths.length !== 0) {
+      errors.push(`${label} redacted=false requires empty redactedPaths`);
+    }
+  }
+}
+
+function verifyReliabilitySummaryBlock(declared, caseTrials, k, passedGetter, label, errors) {
+  if (!declared || typeof declared !== 'object') {
+    errors.push(`${label} missing summary object`);
+    return;
+  }
+  const nCases = caseTrials.length;
+  if (Number(declared.caseCount) !== nCases) {
+    errors.push(`${label}.caseCount mismatch: declared=${declared.caseCount}, derived=${nCases}`);
+  }
+  if (Number(declared.k) !== k) {
+    errors.push(`${label}.k mismatch: declared=${declared.k}, expected=${k}`);
+  }
+  const declaredCases = new Map((Array.isArray(declared.cases) ? declared.cases : []).map((c) => [Number(c.seq), c]));
+  let sumAt1 = 0;
+  let sumAtK = 0;
+  let sumPowEmp = 0;
+  let sumPowUnb = 0;
+  let flippedCases = 0;
+
+  for (const ct of caseTrials) {
+    const trials = Array.isArray(ct.trials) ? ct.trials : [];
+    const n = trials.length;
+    const c = trials.filter((t) => passedGetter(t)).length;
+    const p1 = n > 0 ? c / n : 0;
+    const pk = n >= k && k > 0 ? 1 - comb(n - c, k) / comb(n, k) : 0;
+    const pPowEmp = n > 0 ? (c / n) ** k : 0;
+    const pPowUnb = n >= k && k > 0 ? comb(c, k) / comb(n, k) : 0;
+    const flipped = c > 0 && c < n;
+    if (flipped) flippedCases += 1;
+    sumAt1 += p1;
+    sumAtK += pk;
+    sumPowEmp += pPowEmp;
+    sumPowUnb += pPowUnb;
+
+    const dc = declaredCases.get(Number(ct.seq));
+    if (dc) {
+      if (Number(dc.n) !== n || Number(dc.c) !== c) {
+        errors.push(`${label}.cases[Q${ct.seq}] n/c mismatch: declared=${dc.n}/${dc.c}, derived=${n}/${c}`);
+      }
+      if (!approxEq(dc.passAt1, p1)) errors.push(`${label}.cases[Q${ct.seq}].passAt1 mismatch`);
+      if (!approxEq(dc.passAtK, pk)) errors.push(`${label}.cases[Q${ct.seq}].passAtK mismatch`);
+      if (!approxEq(dc.passPowerK?.empirical, pPowEmp)) errors.push(`${label}.cases[Q${ct.seq}].passPowerK.empirical mismatch`);
+      if (!approxEq(dc.passPowerK?.unbiased, pPowUnb)) errors.push(`${label}.cases[Q${ct.seq}].passPowerK.unbiased mismatch`);
+    }
+  }
+
+  const meanAt1 = nCases > 0 ? sumAt1 / nCases : 0;
+  const meanAtK = nCases > 0 ? sumAtK / nCases : 0;
+  const meanPowEmp = nCases > 0 ? sumPowEmp / nCases : 0;
+  const meanPowUnb = nCases > 0 ? sumPowUnb / nCases : 0;
+  const flipRate = nCases > 0 ? flippedCases / nCases : 0;
+
+  if (!approxEq(declared.meanPassAt1, meanAt1)) {
+    errors.push(`${label}.meanPassAt1 mismatch: declared=${declared.meanPassAt1}, derived=${meanAt1.toFixed(4)}`);
+  }
+  if (!approxEq(declared.meanPassAtK, meanAtK)) {
+    errors.push(`${label}.meanPassAtK mismatch: declared=${declared.meanPassAtK}, derived=${meanAtK.toFixed(4)}`);
+  }
+  if (!approxEq(declared.meanPassPowerKEmpirical, meanPowEmp)) {
+    errors.push(`${label}.meanPassPowerKEmpirical mismatch: declared=${declared.meanPassPowerKEmpirical}, derived=${meanPowEmp.toFixed(4)}`);
+  }
+  if (!approxEq(declared.meanPassPowerKUnbiased, meanPowUnb)) {
+    errors.push(`${label}.meanPassPowerKUnbiased mismatch: declared=${declared.meanPassPowerKUnbiased}, derived=${meanPowUnb.toFixed(4)}`);
+  }
+  if (Number(declared.flippedCases) !== flippedCases) {
+    errors.push(`${label}.flippedCases mismatch: declared=${declared.flippedCases}, derived=${flippedCases}`);
+  }
+  if (!approxEq(declared.flipRate, flipRate)) {
+    errors.push(`${label}.flipRate mismatch: declared=${declared.flipRate}, derived=${flipRate.toFixed(4)}`);
+  }
+}
 
 export function validateCalibrationCandidate(
   data,
@@ -334,6 +449,121 @@ export function validateAblationArtifact(data, { rawText = '' } = {}) {
   return errors;
 }
 
+export function validateReliabilityArtifact(
+  data,
+  { rawText = '', expectedDatasetHash = null, maxParseErrors = 0 } = {},
+) {
+  const errors = [];
+  if (!data || typeof data !== 'object') return ['reliability JSON is not an object'];
+  if (data.mode !== 'live') errors.push(`reliability mode must be "live", got ${JSON.stringify(data.mode)}`);
+  if (data.diagnosticOnly !== true) errors.push('reliability diagnosticOnly must be true');
+  if (data.metricsSuppressed === true) errors.push('reliability metricsSuppressed must not be true');
+  if (expectedDatasetHash && data.datasetHash !== expectedDatasetHash) {
+    errors.push(`reliability datasetHash mismatch: got ${data.datasetHash}, expected ${expectedDatasetHash}`);
+  }
+
+  const caseTrials = Array.isArray(data.caseTrials) ? data.caseTrials : [];
+  if (caseTrials.length < 1) errors.push('reliability caseTrials must be non-empty');
+  const k = Number(data.k || 0);
+  if (!(k >= 1)) errors.push(`reliability k must be >= 1, got ${JSON.stringify(data.k)}`);
+
+  verifyReliabilitySummaryBlock(data.summary, caseTrials, k, (t) => Boolean(t.passed), 'reliability.summary', errors);
+
+  const allTrials = caseTrials.flatMap((ct) => (Array.isArray(ct.trials) ? ct.trials : []));
+  if (data.judgeMode === 'hybrid') {
+    verifyReliabilitySummaryBlock(
+      data.ruleSummary,
+      caseTrials,
+      k,
+      (t) => (t.rulePassed != null ? Boolean(t.rulePassed) : Boolean(t.passed)),
+      'reliability.ruleSummary',
+      errors,
+    );
+    const derivedEscalated = allTrials.filter((t) => Boolean(t.escalatedReason)).length;
+    if (Number(data.escalatedCalls) !== derivedEscalated) {
+      errors.push(`reliability escalatedCalls mismatch: declared=${data.escalatedCalls}, derived=${derivedEscalated}`);
+    }
+    if (typeof data.judgeParseErrorCount !== 'number' || !Number.isFinite(data.judgeParseErrorCount)) {
+      errors.push(`reliability hybrid artifact missing numeric judgeParseErrorCount`);
+    } else {
+      const derivedParseErrs = allTrials.filter((t) => t.judgeParseError === true).length;
+      if (data.judgeParseErrorCount !== derivedParseErrs) {
+        errors.push(
+          `reliability judgeParseErrorCount mismatch: declared=${data.judgeParseErrorCount}, derived=${derivedParseErrs}`,
+        );
+      }
+      if (derivedParseErrs > maxParseErrors) {
+        errors.push(`reliability judgeParseErrorCount (${derivedParseErrs}) exceeds threshold (${maxParseErrors})`);
+      }
+    }
+  }
+
+  validateRedactionMetadata(data, errors, 'reliability');
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.test(rawText)) {
+      errors.push(`secret pattern matched in reliability JSON (${pat})`);
+      break;
+    }
+  }
+  return errors;
+}
+
+export function validateMultiturnArtifact(data, { rawText = '', expectedDatasetHash = null } = {}) {
+  const errors = [];
+  if (!data || typeof data !== 'object') return ['multiturn JSON is not an object'];
+  if (data.mode !== 'live' && data.mode !== 'offline_replay') {
+    errors.push(`multiturn mode must be "live" or "offline_replay", got ${JSON.stringify(data.mode)}`);
+  }
+  if (data.metricsSuppressed === true) errors.push('multiturn metricsSuppressed must not be true');
+  if (data.mode === 'offline_replay') {
+    if (data.modelCallsMade !== 0) {
+      errors.push(`multiturn offline_replay requires modelCallsMade === 0, got ${JSON.stringify(data.modelCallsMade)}`);
+    }
+    if (!data.replayedFrom || typeof data.replayedFrom !== 'string') {
+      errors.push('multiturn offline_replay requires non-empty replayedFrom');
+    }
+  }
+  if (expectedDatasetHash && data.datasetHash && data.datasetHash !== expectedDatasetHash) {
+    errors.push(`multiturn datasetHash mismatch: got ${data.datasetHash}, expected ${expectedDatasetHash}`);
+  }
+
+  const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+  if (sessions.length < 1) errors.push('multiturn sessions must be non-empty');
+  if (Number(data.totalSessions) !== sessions.length) {
+    errors.push(`multiturn totalSessions mismatch: declared=${data.totalSessions}, derived=${sessions.length}`);
+  }
+  let passedCount = 0;
+  for (const s of sessions) {
+    const turns = Array.isArray(s.turns) ? s.turns : [];
+    const derivedAllPassed = turns.length > 0 && turns.every((t) => Boolean(t.passed));
+    const firstFailed = turns.find((t) => !t.passed);
+    const derivedDrift = firstFailed ? Number(firstFailed.turn) : null;
+    if (Boolean(s.allTurnsPassed) !== derivedAllPassed) {
+      errors.push(`multiturn MT-${s.seq} allTurnsPassed mismatch: declared=${s.allTurnsPassed}, derived=${derivedAllPassed}`);
+    }
+    if ((s.firstDriftTurn ?? null) !== derivedDrift) {
+      errors.push(`multiturn MT-${s.seq} firstDriftTurn mismatch: declared=${s.firstDriftTurn}, derived=${derivedDrift}`);
+    }
+    if (derivedAllPassed) passedCount += 1;
+  }
+  if (Number(data.passedSessions) !== passedCount) {
+    errors.push(`multiturn passedSessions mismatch: declared=${data.passedSessions}, derived=${passedCount}`);
+  }
+  const derivedRate = sessions.length > 0 ? passedCount / sessions.length : 0;
+  if (!approxEq(data.sessionPassRate, derivedRate)) {
+    errors.push(`multiturn sessionPassRate mismatch: declared=${data.sessionPassRate}, derived=${derivedRate.toFixed(4)}`);
+  }
+
+  validateRedactionMetadata(data, errors, 'multiturn');
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.test(rawText)) {
+      errors.push(`secret pattern matched in multiturn JSON (${pat})`);
+      break;
+    }
+  }
+  return errors;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!fs.existsSync(args.candidate)) {
@@ -349,9 +579,13 @@ function main() {
     process.exit(1);
   }
 
+  let resolvedDataset = args.dataset;
+  if (!args.datasetExplicit && (args.kind === 'reliability' || args.kind === 'multiturn') && data?.dataset) {
+    resolvedDataset = path.join(ROOT, 'datasets', String(data.dataset));
+  }
   let expectedDatasetHash = null;
-  if (fs.existsSync(args.dataset)) {
-    expectedDatasetHash = computeLfSha256Short(fs.readFileSync(args.dataset));
+  if (resolvedDataset && fs.existsSync(resolvedDataset)) {
+    expectedDatasetHash = computeLfSha256Short(fs.readFileSync(resolvedDataset));
   }
 
   let errors;
@@ -359,6 +593,14 @@ function main() {
     errors = validateProbeArtifact(data, { rawText, maxParseErrors: args.maxParseErrors });
   } else if (args.kind === 'ablation') {
     errors = validateAblationArtifact(data, { rawText });
+  } else if (args.kind === 'reliability') {
+    errors = validateReliabilityArtifact(data, {
+      rawText,
+      expectedDatasetHash,
+      maxParseErrors: args.maxParseErrors,
+    });
+  } else if (args.kind === 'multiturn') {
+    errors = validateMultiturnArtifact(data, { rawText, expectedDatasetHash });
   } else {
     errors = validateCalibrationCandidate(data, {
       rawText,
