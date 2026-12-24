@@ -224,7 +224,7 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.5.0` — Removed label leakage, cross-family blind 36-case Smoke Calibration (`docs/calibration-summary.json` published atomically via `verify-calibration-gate.mjs`), verified `try/finally` write-restore, real Dify/Open WebUI SSE mapper fixtures, `verify-claims.mjs`, fixed `10000.0%` rate bug, `requirements-mock.txt`.
 - [x] `v0.6.0` — Mutually-exclusive `blind-v3.0` judge prompt, hardened Hybrid routing, 10-case out-of-sample probe, and frozen-answer 2×2 ablation.
 - [x] `v0.7.0` — Credibility release (derived calibration/probe/ablation gates + required claim keys + LF-normalized hashing, fail-closed pre-write guard & timeout restore fix, fail-closed `judge` + generic `required_fields` counterfactual regression, exact McNemar test & executed `Qwen+blind-v3.0` 3×2 same-judge ablation, non-root Docker hardening).
-- [ ] `v0.7.1` — High-impact capability pack (`pass@k/pass^k` reliability diagnostics, multi-turn runner + step-level trajectory assertions, 30-case bias/over-refusal probe, zero-dep HTTP+SQLite external target, DuckDB/Parquet & experimental OTel GenAI export).
+- [x] `v0.7.1` — High-impact capability pack (`pass@k/pass^k` & 10-case reliability diagnostics, 8-case 3-turn trajectory runner + 5 step-level assertions, 30-case bias/over-refusal probe + ZH/EN hedged-fabrication guard, zero-dep HTTP+SQLite external target + `GenericWebAdapter` `state_hooks`, optional DuckDB/Parquet analytics SQL, experimental OTel GenAI mapping; live API runs pending via `scripts/run-v071-experiments.ps1`).
 
 ---
 

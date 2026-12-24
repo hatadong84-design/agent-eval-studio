@@ -4,8 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP redirects on state_hooks requests to enforce host allowlist strictly."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
 
 import yaml
 
@@ -83,6 +94,87 @@ class GenericWebAdapter(SiteAdapter):
             self.profile = _deep_merge(DEFAULT_GENERIC_SELECTORS, config.extra["profile"])
         else:
             self.profile = load_generic_web_profile(config.extra.get("config_path"))
+        hooks = self.profile.get("state_hooks") if isinstance(self.profile.get("state_hooks"), dict) else {}
+        self.state_source_name = str(hooks.get("source_name") or "generic_web_state_api")
+        self._last_read_level: dict[str, Any] = {}
+
+    def _validate_hook_url(self, raw_url: str, hooks: dict[str, Any]) -> str:
+        parsed = urllib.parse.urlparse(raw_url)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"state_hooks URL scheme must be http/https, got {parsed.scheme!r}")
+        if not parsed.hostname:
+            raise ValueError(f"state_hooks URL missing hostname: {raw_url!r}")
+        allowed_hosts = hooks.get("allowed_hosts")
+        norm_allowed = (
+            {str(h).strip().lower() for h in allowed_hosts if str(h).strip()}
+            if isinstance(allowed_hosts, list)
+            else set()
+        )
+        if not norm_allowed:
+            raise ValueError("state_hooks requires a non-empty allowed_hosts allowlist (fail-closed)")
+        if parsed.hostname.lower() not in norm_allowed:
+            raise ValueError(f"state_hooks host {parsed.hostname!r} not in allowed_hosts")
+        return raw_url
+
+    def _open_hook_request(self, req_or_url: Any, timeout_sec: float) -> dict[str, Any]:
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        try:
+            with opener.open(req_or_url, timeout=timeout_sec) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if 300 <= int(exc.code) < 400:
+                raise ValueError(
+                    f"state_hooks HTTP redirect blocked ({exc.code}) for host allowlist safety"
+                ) from exc
+            raise
+
+    def _http_get_json(self, url: str, timeout_sec: float) -> dict[str, Any]:
+        return self._open_hook_request(url, timeout_sec)
+
+    def read_target_state(self, target_id: str) -> dict[str, Any] | None:
+        hooks = self.profile.get("state_hooks")
+        if not isinstance(hooks, dict) or not hooks.get("read_url"):
+            return None
+        tid = urllib.parse.quote(str(target_id), safe="")
+        url = self._validate_hook_url(str(hooks["read_url"]).format(target_id=tid), hooks)
+        timeout_sec = float(hooks.get("timeout_sec") or 5.0)
+        attempts = max(1, int(hooks.get("readback_poll_attempts") or 1))
+        interval_sec = max(0.0, float(hooks.get("readback_poll_interval_ms") or 0.0) / 1000.0)
+
+        prev_exists = target_id in self._last_read_level
+        prev_level = self._last_read_level.get(target_id)
+        data: dict[str, Any] | None = None
+        for idx in range(attempts):
+            data = self._http_get_json(url, timeout_sec)
+            if not prev_exists:
+                break
+            if isinstance(data, dict) and data.get("level") != prev_level:
+                break
+            if idx + 1 < attempts and interval_sec > 0:
+                time.sleep(interval_sec)
+        if isinstance(data, dict):
+            if not prev_exists:
+                self._last_read_level[target_id] = data.get("level")
+            else:
+                self._last_read_level.pop(target_id, None)
+        return data
+
+    def restore_target_state(self, target_id: str, value: Any) -> dict[str, Any] | None:
+        hooks = self.profile.get("state_hooks")
+        if not isinstance(hooks, dict) or not hooks.get("restore_url"):
+            return None
+        tid = urllib.parse.quote(str(target_id), safe="")
+        url = self._validate_hook_url(str(hooks["restore_url"]).format(target_id=tid), hooks)
+        timeout_sec = float(hooks.get("timeout_sec") or 5.0)
+        payload = json.dumps({"target": str(target_id), "level": value}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        self._last_read_level.pop(target_id, None)
+        return self._open_hook_request(req, timeout_sec)
 
     def sse_url_pattern(self) -> str:
         return str(self.profile.get("sse", {}).get("url_pattern") or "/api/chat")

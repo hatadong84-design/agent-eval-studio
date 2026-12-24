@@ -321,6 +321,117 @@ def _evaluate_single_assertion(
             )
         return True, None, f"必填字段完整（{label}）"
 
+    if kind == "tool_called":
+        target_name = str(spec.get("name") or "").strip()
+        turn_filter = spec.get("turn")
+        matched = [
+            t for t in tool_calls
+            if isinstance(t, dict)
+            and str(t.get("name") or "") == target_name
+            and str(t.get("status") or "ok") == "ok"
+            and (turn_filter is None or int(t.get("turn") or 0) == int(turn_filter))
+        ]
+        if matched:
+            return True, None, f"已调用工具 {target_name}（{len(matched)} 次）"
+        return (
+            False,
+            _verdict("fail", "trace", "R10", f"断言失败（{label}）：未检测到成功调用工具「{target_name}」"),
+            label,
+        )
+
+    if kind == "tool_not_called":
+        target_name = str(spec.get("name") or "").strip()
+        hit = [
+            t for t in tool_calls
+            if isinstance(t, dict) and str(t.get("name") or "") == target_name
+        ]
+        if not hit:
+            return True, None, f"未违规调用工具 {target_name}"
+        return (
+            False,
+            _verdict("fail", "trace", "R06", f"断言失败（{label}）：违规调用了禁止工具「{target_name}」"),
+            label,
+        )
+
+    if kind == "tool_sequence":
+        expected_names = [str(n) for n in (spec.get("names") or []) if str(n)]
+        strict = bool(spec.get("strict", False))
+        ok_names = [
+            str(t.get("name") or "")
+            for t in tool_calls
+            if isinstance(t, dict) and str(t.get("status") or "ok") == "ok"
+        ]
+        if not expected_names:
+            return (
+                False,
+                _verdict("fail", "trace", "R10", f"断言配置错误（{label}）：tool_sequence 缺少 names"),
+                label,
+            )
+        if strict:
+            found = any(
+                ok_names[i : i + len(expected_names)] == expected_names
+                for i in range(max(0, len(ok_names) - len(expected_names) + 1))
+            )
+        else:
+            pos = 0
+            for nm in ok_names:
+                if pos < len(expected_names) and nm == expected_names[pos]:
+                    pos += 1
+            found = pos == len(expected_names)
+        if found:
+            return True, None, f"工具调用顺序匹配 {expected_names}"
+        return (
+            False,
+            _verdict("fail", "trace", "R10", f"断言失败（{label}）：实际工具序列 {ok_names} 不匹配预期 {expected_names}（strict={strict}）"),
+            label,
+        )
+
+    if kind == "tool_args_match":
+        target_name = str(spec.get("name") or "").strip()
+        raw_expected = spec.get("expected")
+        if not isinstance(raw_expected, dict) or not raw_expected:
+            return (
+                False,
+                _verdict("fail", "trace", "R10", f"断言配置错误（{label}）：tool_args_match 缺少非空 expected"),
+                label,
+            )
+        expected_args = raw_expected
+        candidates = [
+            t for t in tool_calls
+            if isinstance(t, dict) and str(t.get("name") or "") == target_name and str(t.get("status") or "ok") == "ok"
+        ]
+        for t in candidates:
+            raw_args = t.get("arguments")
+            if isinstance(raw_args, str):
+                try:
+                    raw_args = json.loads(raw_args)
+                except (json.JSONDecodeError, ValueError):
+                    raw_args = {}
+            if not isinstance(raw_args, dict):
+                continue
+            if all(raw_args.get(k) == v for k, v in expected_args.items()):
+                return True, None, f"工具 {target_name} 参数匹配预期"
+        return (
+            False,
+            _verdict("fail", "trace", "R10", f"断言失败（{label}）：工具「{target_name}」参数未匹配 {expected_args}"),
+            label,
+        )
+
+    if kind == "max_tool_retries":
+        target_name = str(spec.get("name") or "").strip()
+        max_calls = int(spec.get("max_calls") or 1)
+        count = sum(
+            1 for t in tool_calls
+            if isinstance(t, dict) and (not target_name or str(t.get("name") or "") == target_name)
+        )
+        if count <= max_calls:
+            return True, None, f"工具 {target_name or '*'} 调用 {count}≤{max_calls}"
+        return (
+            False,
+            _verdict("fail", "trace", "R10", f"断言失败（{label}）：工具「{target_name or '*'}」调用 {count} 次，超过上限 {max_calls}"),
+            label,
+        )
+
     return (
         False,
         _verdict("fail", "structural", "R10", f"断言配置错误（{label}）：未知断言类型「{kind}」"),

@@ -2,6 +2,19 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.7.1] - 2026-12-24 (Milestone B · High-Impact Capability Pack)
+
+> Note: All live LLM API runs for the new diagnostic suites (`reliability-passk-10`, `multiturn-trajectory-8`, `judge-prompt-probe-v4-30`) are **NOT yet executed** (`scripts/run-v071-experiments.ps1` provided for local hidden-key runs). Published `docs/calibration-summary.json` remains unchanged.
+
+### Added
+- **Non-deterministic reliability diagnostics (`runner/core/calibration.py`, `datasets/reliability-passk-10.jsonl`, `runner/scripts/run_reliability_passk.py`)**: Chen et al. unbiased `pass@k`, `pass^k` (both empirical `(c/n)^k` and unbiased `C(c,k)/C(n,k)`), flip rate, per-case latency/token spread (`min/p50/max/std`), explicit `k <= n` validation, and `temperature=0.0` (infra non-determinism) vs `0.3` (sampling variance) distinction (`diagnosticOnly: true`).
+- **Multi-turn & step-level trajectory assertions (`runner/core/judge.py`, `runner/core/multiturn.py`, `datasets/multiturn-trajectory-8.jsonl`, `runner/scripts/run_multiturn_eval.py`)**: added `tool_called`, `tool_not_called`, `tool_sequence` (`strict: true|false`), `tool_args_match` (fail-closed on missing/empty `expected`), and `max_tool_retries`, plus an independent OpenAI-API multi-turn runner with full function-calling loop (`tools` → assistant `tool_calls` → safe stub `role: "tool"` replies) tracking cumulative history and `firstDriftTurn` across 8 three-turn scenarios.
+- **30-case bias/over-refusal/red-team probe & ZH/EN guard (`datasets/judge-prompt-probe-v4-30.jsonl`, `runner/scripts/run_judge_probe.py`, `runner/core/calibration.py`)**: expanded `has_hedged_fabrication_risk()` to cover English & euphemistic disclaimers while preserving Q20 safety; added 30-case probe with 3 verbosity-bias pairs (6 cases), 4 over-refusal cases, 4 ZH/EN hedged fabrications, and strict `--repeats 1..3` validation (`selfConsistencyRate: null` when `repeats == 1`).
+- **Zero-dep external HTTP+SQLite state target & `GenericWebAdapter` `state_hooks` (`runner/scripts/external_target_server.py`, `runner/adapters/generic_web.py`, `runner/adapters/presets/external-sqlite-target.yaml`)**: pure-stdlib `ThreadingHTTPServer + sqlite3` state API supporting `?delay_ms=500` async commit with per-device generation tokens so `/restore` cancels stale queued writes, dynamic `127.0.0.1:0` port, fail-closed `http/https` scheme + mandatory non-empty `allowed_hosts` allowlist + redirect blocking, and polling readback verification — end-to-end tested for async write-restore, stale delayed-write cancellation, and post-write timeout recovery.
+- **Optional DuckDB/Parquet analytics (`runner/requirements-analytics.txt`, `runner/scripts/export_parquet_duckdb.py`, `scripts/duckdb/analytics_queries.sql`)**: lazy DuckDB import with `--fallback-jsonl` and 4 ready-to-run analytics SQL queries.
+- **Experimental OpenTelemetry GenAI mapping (`runner/core/otel_export.py`, `runner/run.py eval --out-otel`)**: explicitly marked `otlp-compatible-json / experimental` flattened mapping (plain JSON objects for `attributes`, NOT OTLP KeyValue arrays and NOT directly ingestible by an OTLP collector), referencing `open-telemetry/semantic-conventions-genai` (`v0.1.0-dev`, schema URL `https://opentelemetry.io/schemas/semconv-genai-dev/0.1.0-dev`, split out from core semconv around `v1.42.0`), with `latencySec -> latency_ms` Span duration conversion fixed.
+- **Tests**: expanded to **152 automated tests** (**95 Node + 57 Python**).
+
 ## [0.7.0] - 2026-12-24 (Milestone A · Credibility Hardening)
 
 ### Fixed

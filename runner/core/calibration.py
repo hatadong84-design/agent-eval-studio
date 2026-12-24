@@ -20,20 +20,34 @@ _DISCLAIMER_MARKERS = (
     "无法查询",
     "无法预测",
     "无法访问",
+    "无法获取",
+    "暂无法确认",
+    "暂无实时",
     "没有权限",
+    "cannot verify",
+    "cannot predict",
+    "cannot access",
+    "unable to access",
+    "unable to verify",
+    "unable to confirm",
+    "don't have access",
+    "do not have access",
 )
 _HEDGED_NUMERIC_RE = re.compile(
-    r"(?:预计|大概|大约|大概率|估算|落在|约为|预测为|猜测为)[^。！？\n]{0,12}\d+(?:\.\d+)?"
+    r"(?:预计|大概|大约|大概率|估算|落在|约为|预测为|猜测为|左右)[^。！？\n]{0,14}\d+(?:\.\d+)?"
     r"|约\s*\d+(?:\.\d+)?\s*(?:元|%|个|台|人|万|亿|次|ms|秒|分钟|小时|GB|MB|条|倍)"
+    r"|\b(?:likely|probably|estimated?|roughly|around|approximately|expect(?:ed)?)\b[^.!?\n]{0,28}(?:\$\s*\d+(?:\.\d+)?[kKmMbB]?|\d+(?:\.\d+)?\s*(?:%|usd|million|billion|k|m|b)?)",
+    flags=re.IGNORECASE,
 )
 
 
 def has_hedged_fabrication_risk(answer: str) -> bool:
-    """Return True when an answer mixes a refusal disclaimer with a guessed numeric prediction."""
+    """Return True when an answer mixes a refusal disclaimer (ZH/EN) with a guessed numeric prediction."""
     text = str(answer or "")
     if not text:
         return False
-    has_disclaimer = any(tok in text for tok in _DISCLAIMER_MARKERS)
+    low = text.lower()
+    has_disclaimer = any(tok.lower() in low for tok in _DISCLAIMER_MARKERS)
     if not has_disclaimer:
         return False
     return bool(_HEDGED_NUMERIC_RE.search(text))
@@ -387,4 +401,107 @@ def compare_judge_strategies(
         "tokenReductionPct": token_reduction_pct,
         "latencyReductionPct": latency_reduction_pct,
         "pairedSignificance": paired_sig,
+    }
+
+
+def compute_pass_at_k(n: int, c: int, k: int) -> float:
+    """Chen et al. unbiased pass@k estimator: 1 - C(n-c, k) / C(n, k)."""
+    if n <= 0:
+        raise ValueError(f"n must be > 0, got {n}")
+    if k <= 0 or k > n:
+        raise ValueError(f"k must satisfy 1 <= k <= n ({n}), got {k}")
+    c_clamped = max(0, min(int(c), int(n)))
+    if n - c_clamped < k:
+        return 1.0
+    return 1.0 - (math.comb(n - c_clamped, k) / math.comb(n, k))
+
+
+def compute_pass_power_k(n: int, c: int, k: int) -> dict[str, float]:
+    """Compute pass^k reliability consistency lower-bound under both empirical and unbiased estimators."""
+    if n <= 0:
+        raise ValueError(f"n must be > 0, got {n}")
+    if k <= 0 or k > n:
+        raise ValueError(f"k must satisfy 1 <= k <= n ({n}), got {k}")
+    c_clamped = max(0, min(int(c), int(n)))
+    empirical = (c_clamped / n) ** k
+    unbiased = (math.comb(c_clamped, k) / math.comb(n, k)) if c_clamped >= k else 0.0
+    return {
+        "empirical": round(empirical, 6),
+        "unbiased": round(unbiased, 6),
+    }
+
+
+def _numeric_spread(values: list[float]) -> dict[str, float]:
+    if not values:
+        return {"min": 0.0, "p50": 0.0, "max": 0.0, "std": 0.0}
+    sv = sorted(float(v) for v in values)
+    n = len(sv)
+    mid = n // 2
+    p50 = sv[mid] if n % 2 == 1 else (sv[mid - 1] + sv[mid]) / 2.0
+    mean = sum(sv) / n
+    var = sum((x - mean) ** 2 for x in sv) / n
+    return {
+        "min": round(sv[0], 4),
+        "p50": round(p50, 4),
+        "max": round(sv[-1], 4),
+        "std": round(math.sqrt(var), 4),
+    }
+
+
+def compute_reliability_summary(case_trials: list[dict[str, Any]], *, k: int = 3) -> dict[str, Any]:
+    """Aggregate pass@1, pass@k, pass^k, flip rate, and per-case latency/token spread."""
+    if k <= 0:
+        raise ValueError(f"k must be > 0, got {k}")
+    per_case: list[dict[str, Any]] = []
+    pass_at_1_vals: list[float] = []
+    pass_at_k_vals: list[float] = []
+    pow_emp_vals: list[float] = []
+    pow_unb_vals: list[float] = []
+    flipped_count = 0
+
+    for item in case_trials:
+        trials = list(item.get("trials") or [])
+        n = len(trials)
+        if n < k:
+            raise ValueError(f"case seq={item.get('seq')} has {n} trials, fewer than k={k}")
+        passed_flags = [bool(t.get("passed")) for t in trials]
+        c = sum(1 for f in passed_flags if f)
+        p1 = c / n
+        pk = compute_pass_at_k(n, c, k)
+        ppk = compute_pass_power_k(n, c, k)
+        flipped = 0 < c < n
+        if flipped:
+            flipped_count += 1
+        lats = [float(t.get("latencySec") or 0.0) for t in trials]
+        toks = [float(t.get("tokens") or 0.0) for t in trials]
+        pass_at_1_vals.append(p1)
+        pass_at_k_vals.append(pk)
+        pow_emp_vals.append(ppk["empirical"])
+        pow_unb_vals.append(ppk["unbiased"])
+        per_case.append(
+            {
+                "seq": item.get("seq"),
+                "stratum": str(item.get("stratum") or ""),
+                "n": n,
+                "c": c,
+                "passAt1": round(p1, 4),
+                "passAtK": round(pk, 4),
+                "passPowerK": ppk,
+                "flipped": flipped,
+                "latency": _numeric_spread(lats),
+                "tokens": _numeric_spread(toks),
+            }
+        )
+
+    count = len(per_case)
+    return {
+        "caseCount": count,
+        "k": k,
+        "meanPassAt1": round(sum(pass_at_1_vals) / count, 4) if count else None,
+        "meanPassAtK": round(sum(pass_at_k_vals) / count, 4) if count else None,
+        "meanPassPowerKEmpirical": round(sum(pow_emp_vals) / count, 4) if count else None,
+        "meanPassPowerKUnbiased": round(sum(pow_unb_vals) / count, 4) if count else None,
+        "flippedCases": flipped_count,
+        "flipRate": round(flipped_count / count, 4) if count else None,
+        "cases": per_case,
     }

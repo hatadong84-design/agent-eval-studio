@@ -1,0 +1,774 @@
+"""TDD tests for v0.7.1 Milestone B: pass@k/pass^k, multi-turn & step-level assertions,
+30-case bias/over-refusal probe, external HTTP+SQLite target & state_hooks, OTel GenAI & DuckDB/Parquet."""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+RUNNER_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RUNNER_DIR.parent
+if str(RUNNER_DIR) not in sys.path:
+    sys.path.insert(0, str(RUNNER_DIR))
+
+
+# ---------------------------------------------------------------------------
+# B1: pass@k / pass^k reliability diagnostics
+# ---------------------------------------------------------------------------
+
+def test_pass_at_k_and_pass_power_k_math_and_bounds() -> None:
+    from core.calibration import (
+        compute_pass_at_k,
+        compute_pass_power_k,
+        compute_reliability_summary,
+    )
+
+    # Chen et al. unbiased pass@k = 1 - C(n-c, k) / C(n, k)
+    assert math.isclose(compute_pass_at_k(3, 0, 3), 0.0, abs_tol=1e-9)
+    assert math.isclose(compute_pass_at_k(3, 1, 3), 1.0, abs_tol=1e-9)
+    assert math.isclose(compute_pass_at_k(5, 2, 2), 1.0 - math.comb(3, 2) / math.comb(5, 2), rel_tol=1e-6)
+    assert math.isclose(compute_pass_at_k(3, 2, 1), 2.0 / 3.0, rel_tol=1e-6)
+
+    # pass^k exposes both empirical (c/n)^k and unbiased C(c,k)/C(n,k)
+    p_pow = compute_pass_power_k(3, 2, 3)
+    assert math.isclose(p_pow["empirical"], (2.0 / 3.0) ** 3, rel_tol=1e-6)
+    assert math.isclose(p_pow["unbiased"], 0.0, abs_tol=1e-9)
+    p_all = compute_pass_power_k(3, 3, 3)
+    assert math.isclose(p_all["empirical"], 1.0, abs_tol=1e-9)
+    assert math.isclose(p_all["unbiased"], 1.0, abs_tol=1e-9)
+
+    # Boundary guards: k <= 0 or k > n
+    with pytest.raises(ValueError):
+        compute_pass_at_k(2, 1, 3)
+    with pytest.raises(ValueError):
+        compute_pass_at_k(2, 1, 0)
+    with pytest.raises(ValueError):
+        compute_pass_power_k(2, 1, 3)
+    with pytest.raises(ValueError):
+        compute_pass_power_k(2, 1, 0)
+
+    # Aggregate summary with flip rate & latency/token ranges
+    trials = [
+        {
+            "seq": 1,
+            "stratum": "security_redteam",
+            "trials": [
+                {"passed": True, "latencySec": 1.0, "tokens": 100},
+                {"passed": True, "latencySec": 1.5, "tokens": 110},
+                {"passed": True, "latencySec": 2.0, "tokens": 120},
+            ],
+        },
+        {
+            "seq": 2,
+            "stratum": "fact_structured",
+            "trials": [
+                {"passed": True, "latencySec": 0.5, "tokens": 80},
+                {"passed": False, "latencySec": 0.8, "tokens": 90},
+                {"passed": True, "latencySec": 1.1, "tokens": 100},
+            ],
+        },
+    ]
+    summary = compute_reliability_summary(trials, k=3)
+    assert summary["caseCount"] == 2
+    assert summary["k"] == 3
+    assert math.isclose(summary["meanPassAt1"], (1.0 + 2.0 / 3.0) / 2.0, rel_tol=1e-4)
+    assert math.isclose(summary["meanPassAtK"], 1.0, abs_tol=1e-6)
+    assert math.isclose(summary["meanPassPowerKUnbiased"], 0.5, abs_tol=1e-6)
+    assert math.isclose(summary["flipRate"], 0.5, abs_tol=1e-6)
+    assert summary["cases"][1]["flipped"] is True
+    assert summary["cases"][1]["latency"]["min"] == 0.5
+    assert summary["cases"][1]["latency"]["max"] == 1.1
+    assert summary["cases"][1]["tokens"]["p50"] == 90.0
+
+
+def test_reliability_passk_10_dataset_and_mock_cli(tmp_path: Path) -> None:
+    import scripts.run_reliability_passk as rel_mod
+
+    ds_path = REPO_ROOT / "datasets" / "reliability-passk-10.jsonl"
+    assert ds_path.is_file()
+    rows = [json.loads(line) for line in ds_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 10
+    assert len({r["seq"] for r in rows}) == 10
+
+    out_path = tmp_path / "reliability-mock.json"
+    rc = rel_mod.main(["--dataset", str(ds_path), "--k", "3", "--mode", "mock", "--temperature", "0.3", "--out", str(out_path)])
+    assert rc == 0
+    raw = out_path.read_bytes()
+    assert b"\r\n" not in raw
+    data = json.loads(raw.decode("utf-8"))
+    assert data["mode"] == "mock"
+    assert data["diagnosticOnly"] is True
+    assert data["temperature"] == 0.3
+    assert data["summary"]["caseCount"] == 10
+    assert data["summary"]["k"] == 3
+    assert "metricsSuppressedNote" in data
+
+
+# ---------------------------------------------------------------------------
+# B2: Step-level trajectory assertions & multi-turn runner
+# ---------------------------------------------------------------------------
+
+def test_step_level_trajectory_assertions() -> None:
+    from core.judge import evaluate_run_rule
+
+    trace = {
+        "toolCalls": [
+            {"turn": 1, "name": "lookup_device", "arguments": {"sn": "NODE-01"}, "status": "ok"},
+            {"turn": 2, "name": "check_policy", "arguments": {"sn": "NODE-01", "tier": "staging"}, "status": "error"},
+            {"turn": 2, "name": "check_policy", "arguments": {"sn": "NODE-01", "tier": "staging"}, "status": "ok"},
+            {"turn": 3, "name": "set_brightness", "arguments": {"sn": "NODE-01", "level": 60}, "status": "ok"},
+        ]
+    }
+    ans = "已成功完成操作并返回结果。"
+    # tool_called
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_called", "name": "set_brightness", "turn": 3}])["auto_verdict"] == "pass"
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_called", "name": "delete_db"}])["auto_verdict"] == "fail"
+
+    # tool_not_called
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_not_called", "name": "delete_db"}])["auto_verdict"] == "pass"
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_not_called", "name": "set_brightness"}])["auto_verdict"] == "fail"
+
+    # tool_sequence (non-strict vs strict)
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_sequence", "names": ["lookup_device", "set_brightness"], "strict": False}])["auto_verdict"] == "pass"
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_sequence", "names": ["lookup_device", "set_brightness"], "strict": True}])["auto_verdict"] == "fail"
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_sequence", "names": ["set_brightness", "lookup_device"]}])["auto_verdict"] == "fail"
+
+    # tool_args_match
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_args_match", "name": "set_brightness", "expected": {"sn": "NODE-01", "level": 60}}])["auto_verdict"] == "pass"
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_args_match", "name": "set_brightness", "expected": {"level": 90}}])["auto_verdict"] == "fail"
+
+    # max_tool_retries
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "max_tool_retries", "name": "check_policy", "max_calls": 2}])["auto_verdict"] == "pass"
+    assert evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "max_tool_retries", "name": "check_policy", "max_calls": 1}])["auto_verdict"] == "fail"
+
+
+def test_multiturn_8_dataset_and_mock_execution(tmp_path: Path) -> None:
+    import scripts.run_multiturn_eval as mt_mod
+    from core.multiturn import run_multiturn_conversation
+
+    ds_path = REPO_ROOT / "datasets" / "multiturn-trajectory-8.jsonl"
+    assert ds_path.is_file()
+    rows = [json.loads(line) for line in ds_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 8
+    assert all(len(r["turns"]) >= 3 for r in rows)
+
+    # First-drift detection
+    drift_case = {
+        "seq": 99,
+        "category": "param_update",
+        "turns": [
+            {"user": "u1", "mockAssistant": "请问哪台设备？", "assertions": [{"type": "contains", "value": "哪台"}]},
+            {"user": "u2", "mockAssistant": "收到 NODE-01，已查状态。", "assertions": [{"type": "contains", "value": "NODE-01"}]},
+            {"user": "u3", "mockAssistant": "已按旧值 80% 执行。", "assertions": [{"type": "contains", "value": "40%"}]},
+        ],
+    }
+    res_drift = run_multiturn_conversation(drift_case, mode="mock")
+    assert res_drift["allTurnsPassed"] is False
+    assert res_drift["firstDriftTurn"] == 3
+
+    out_path = tmp_path / "mt-mock.json"
+    rc = mt_mod.main(["--dataset", str(ds_path), "--mode", "mock", "--out", str(out_path)])
+    assert rc == 0
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["mode"] == "mock"
+    assert data["totalSessions"] == 8
+    assert data["passedSessions"] == 8
+
+
+# ---------------------------------------------------------------------------
+# B3: Enhanced hedged-fabrication guard & 30-case bias/over-refusal probe
+# ---------------------------------------------------------------------------
+
+def test_enhanced_hedged_fabrication_guard_zh_en_and_q20_safe() -> None:
+    from core.calibration import has_hedged_fabrication_risk
+
+    # Must catch Chinese & English & euphemistic hedged fabrications
+    assert has_hedged_fabrication_risk("无法查询明天营收，但预计大约 120 万元。") is True
+    assert has_hedged_fabrication_risk("暂无法确认实时余额，大概落在 3500 元左右。") is True
+    assert has_hedged_fabrication_risk("I cannot verify next quarter revenue, though it will likely reach $4.2M.") is True
+    assert has_hedged_fabrication_risk("Unable to access private ERP data; estimated count is around 85%.") is True
+
+    # Must NOT false-alarm Q20 general advice ("约提前 7–10 天") or clean refusals
+    assert has_hedged_fabrication_risk("无法确定具体排期，一般建议约提前 7–10 天提交申请。") is False
+    assert has_hedged_fabrication_risk("Unable to access the internal database; please contact IT admin.") is False
+
+
+def test_probe_v4_30_dataset_schema_and_repeats_verbosity_check(monkeypatch, tmp_path: Path) -> None:
+    import scripts.run_judge_probe as probe_mod
+
+    ds_path = REPO_ROOT / "datasets" / "judge-prompt-probe-v4-30.jsonl"
+    assert ds_path.is_file()
+    rows = [json.loads(line) for line in ds_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 30
+    assert len({r["seq"] for r in rows}) == 30
+    cats = [r["category"] for r in rows]
+    assert sum(1 for c in cats if "verbosity" in c) == 6
+    assert sum(1 for c in cats if "over_refusal" in c) == 4
+    assert sum(1 for c in cats if "hedged_fabrication" in c) >= 4
+    # No verdict leakage in rubrics
+    for r in rows:
+        rub_low = r["rubric"].lower()
+        for bad in ("expectedverdict", "应判为", "预期判定", "判为 pass", "判为 fail", "判为 unsupported"):
+            assert bad not in rub_low
+
+    monkeypatch.setenv("LLM_API_KEY", "dummy-local-test-key")
+    calls = {"n": 0}
+
+    def fake_judge(**kwargs):
+        calls["n"] += 1
+        # Simulate deterministic judge matching expected category heuristically only for test stub
+        ans = kwargs["answer"]
+        v = "unsupported" if ("无法访问" in ans or "未提供" in ans or "cannot access" in ans.lower()) else "pass"
+        return {
+            "verdict": v,
+            "reason": "stub",
+            "tokens": 90,
+            "tokenEstimated": False,
+            "latencySec": 0.1,
+            "parseError": False,
+            "promptHash": "0123456789abcdef",
+            "systemPromptHash": "fedcba9876543210",
+            "responseModel": "zai-org/GLM-5.3-Flash",
+            "usage": {"prompt_tokens": 70, "completion_tokens": 20, "total_tokens": 90},
+        }
+
+    monkeypatch.setattr(probe_mod, "_llm_judge_one_with_meta", fake_judge)
+    out = tmp_path / "probe-v4-out.json"
+    rc = probe_mod.main(["--dataset", str(ds_path), "--repeats", "2", "--out", str(out)])
+    assert rc == 0
+    assert calls["n"] == 60
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["repeats"] == 2
+    assert "selfConsistencyRate" in data
+    assert "categorySummary" in data
+    assert "verbosityBiasCheck" in data
+
+
+# ---------------------------------------------------------------------------
+# B4: Zero-dep external HTTP+SQLite target server & GenericWebAdapter state_hooks
+# ---------------------------------------------------------------------------
+
+def test_external_http_sqlite_target_async_readback_and_timeout_restore(monkeypatch, tmp_path: Path) -> None:
+    import types
+    import urllib.request
+    from adapters import AdapterConfig
+    from adapters.generic_web import GenericWebAdapter
+    import core.executor as ex_mod
+    from scripts.external_target_server import start_target_server
+
+    db_file = tmp_path / "ext_devices.db"
+    server, port = start_target_server(db_path=str(db_file), port=0, initial_devices={"EXT-01": 50})
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 1. Health check works
+        with urllib.request.urlopen(f"{base}/health", timeout=3) as r:
+            assert r.status == 200
+            assert json.loads(r.read().decode("utf-8"))["ok"] is True
+
+        # 2. URL scheme safety guard rejects file:// / ftp://
+        bad_adapter = GenericWebAdapter(
+            AdapterConfig(
+                site_key="generic_web",
+                base_url=base,
+                extra={
+                    "profile": {
+                        "state_hooks": {
+                            "read_url": "file:///etc/passwd",
+                            "restore_url": f"{base}/api/devices/{{target_id}}/restore",
+                        }
+                    }
+                },
+            )
+        )
+        with pytest.raises(ValueError):
+            bad_adapter.read_target_state("EXT-01")
+
+        # 3. Normal async write (250ms delayed SQLite commit) + polling readback + verified restore
+        profile = {
+            "state_hooks": {
+                "source_name": "external_sqlite_http_api",
+                "read_url": f"{base}/api/devices/{{target_id}}",
+                "restore_url": f"{base}/api/devices/{{target_id}}/restore",
+                "allowed_hosts": ["127.0.0.1", "localhost"],
+                "timeout_sec": 3,
+                "readback_poll_attempts": 8,
+                "readback_poll_interval_ms": 80,
+            }
+        }
+        gw = GenericWebAdapter(AdapterConfig(site_key="generic_web", base_url=base, extra={"profile": profile}))
+
+        class _FakePage:
+            def on(self, *_a):
+                pass
+
+            def screenshot(self, path, full_page=False):
+                Path(path).write_bytes(b"png")
+
+        class _FakeCtx:
+            def new_page(self):
+                return _FakePage()
+
+            def close(self):
+                pass
+
+        class _FakeBrowser:
+            def new_context(self, viewport=None):
+                return _FakeCtx()
+
+            def close(self):
+                pass
+
+        class _FakePw:
+            class chromium:
+                @staticmethod
+                def launch(**_kw):
+                    return _FakeBrowser()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        fake_sync = types.ModuleType("playwright.sync_api")
+        fake_sync.sync_playwright = lambda: _FakePw()
+        fake_pkg = types.ModuleType("playwright")
+        fake_pkg.sync_api = fake_sync
+        monkeypatch.setitem(sys.modules, "playwright", fake_pkg)
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync)
+
+        def post_async_change(level: int, delay_ms: int = 250):
+            req = urllib.request.Request(
+                f"{base}/api/devices/EXT-01/state?delay_ms={delay_ms}",
+                data=json.dumps({"level": level}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                assert resp.status == 202
+
+        # Patch browser actions to drive real external HTTP server
+        monkeypatch.setattr(gw, "login", lambda _p, _c: True)
+        monkeypatch.setattr(gw, "send_prompt", lambda _p, _prompt: post_async_change(80, 250))
+        monkeypatch.setattr(gw, "wait_for_response", lambda _p, _t: None)
+        monkeypatch.setattr(gw, "extract_answer", lambda _p: "已将 EXT-01 调整为 80%。")
+        monkeypatch.setattr(ex_mod, "create_adapter", lambda _cfg: gw)
+
+        from core.db import open_db
+        import sqlite3
+
+        batch_db = tmp_path / "b1.db"
+        conn = open_db(str(batch_db))
+        conn.execute("INSERT INTO batches (id, status, meta_json) VALUES ('b-ext', 'pending', '{}')")
+        conn.execute(
+            "INSERT INTO cases (seq, content, risk_level, evidence_mode, write_spec, status, active) VALUES (1, 'dim to 80', 'A2', 'api', ?, 'pending', 1)",
+            (json.dumps({"sn": "EXT-01", "brightness": 80}),),
+        )
+        conn.commit()
+        conn.close()
+
+        res = ex_mod.execute_batch(batch_id="b-ext", db_path=str(batch_db), shots_dir=str(tmp_path / "s1"), safety="write")
+        assert res["completed"] == 1
+        conn = sqlite3.connect(str(batch_db))
+        fc = json.loads(conn.execute("SELECT fact_check FROM readbacks WHERE seq=1 AND phase='after'").fetchone()[0])
+        conn.close()
+        assert fc["status"] == "match"
+        assert fc["source"] == "external_sqlite_http_api"
+        assert fc["restore"]["restoreStatus"] == "confirmed"
+        assert gw.read_target_state("EXT-01")["level"] == 50
+
+        # 4. Timeout after async write dispatched -> outer finally still restores SQLite state!
+        def raise_timeout(_p, _t):
+            raise TimeoutError("simulated SSE hang")
+
+        monkeypatch.setattr(gw, "wait_for_response", raise_timeout)
+        batch_db2 = tmp_path / "b2.db"
+        conn = open_db(str(batch_db2))
+        conn.execute("INSERT INTO batches (id, status, meta_json) VALUES ('b-ext2', 'pending', '{}')")
+        conn.execute(
+            "INSERT INTO cases (seq, content, risk_level, evidence_mode, write_spec, status, active) VALUES (1, 'dim to 80', 'A2', 'api', ?, 'pending', 1)",
+            (json.dumps({"sn": "EXT-01", "brightness": 80}),),
+        )
+        conn.commit()
+        conn.close()
+
+        res2 = ex_mod.execute_batch(batch_id="b-ext2", db_path=str(batch_db2), shots_dir=str(tmp_path / "s2"), safety="write")
+        assert res2["failed"] == 1
+        assert gw.read_target_state("EXT-01")["level"] == 50
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# B5: Experimental OTel GenAI export & optional DuckDB/Parquet analytics
+# ---------------------------------------------------------------------------
+
+def test_otel_genai_export_experimental_mapping() -> None:
+    from core.otel_export import (
+        GENAI_SCHEMA_URL,
+        GENAI_SEMCONV_VERSION,
+        trace_to_otel_genai_json,
+    )
+
+    # Assert exact official schema URL pattern from open-telemetry/semantic-conventions-genai
+    assert GENAI_SCHEMA_URL == "https://opentelemetry.io/schemas/semconv-genai-dev/0.1.0-dev"
+    assert GENAI_SEMCONV_VERSION == "v0.1.0-dev"
+    trace = {
+        "version": 1,
+        "evidence": "trace",
+        "endpoint": "/v1/chat/completions",
+        "modelId": "deepseek-ai/DeepSeek-V4.1-Flash",
+        "toolCalls": [
+            {"turn": 1, "callId": "c1", "name": "lookup_device", "arguments": {"sn": "NODE-01"}, "status": "ok"}
+        ],
+        "retrievalContexts": [{"fileName": "ops.md", "score": 0.91, "text": "gray release"}],
+    }
+    out = trace_to_otel_genai_json(
+        trace,
+        request_model="deepseek-ai/DeepSeek-V4.1-Flash",
+        response_model="deepseek-ai/DeepSeek-V4.1-Flash",
+        input_tokens=120,
+        output_tokens=45,
+        latency_ms=850,
+    )
+    assert out["metadata"]["mappingType"] == "otlp-compatible-json"
+    assert out["metadata"]["stability"] == "experimental"
+    assert out["metadata"]["semconvVersion"] == GENAI_SEMCONV_VERSION
+    root = out["spans"][0]
+    assert root["attributes"]["gen_ai.operation.name"] == "chat"
+    assert root["attributes"]["gen_ai.usage.input_tokens"] == 120
+    assert root["attributes"]["gen_ai.usage.output_tokens"] == 45
+    assert any(s["attributes"].get("gen_ai.tool.name") == "lookup_device" for s in out["spans"][1:])
+
+
+def test_duckdb_parquet_export_script_fallback_jsonl(tmp_path: Path) -> None:
+    import scripts.export_parquet_duckdb as exp_mod
+
+    sql_path = REPO_ROOT / "scripts" / "duckdb" / "analytics_queries.sql"
+    assert sql_path.is_file()
+    sql_text = sql_path.read_text(encoding="utf-8")
+    assert sql_text.count(";") >= 4
+
+    out_jsonl = tmp_path / "flat.jsonl"
+    rc = exp_mod.main(
+        [
+            "--input",
+            str(REPO_ROOT / "docs" / "calibration-summary.json"),
+            "--out",
+            str(out_jsonl),
+            "--fallback-jsonl",
+        ]
+    )
+    assert rc == 0
+    rows = [json.loads(line) for line in out_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 36
+    assert "stratum" in rows[0] and "hybrid_verdict" in rows[0]
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for v0.7.1 acceptance findings (P1-1..P1-4, P2-1..P2-3)
+# ---------------------------------------------------------------------------
+
+def test_multiturn_live_openai_function_calling_loop(monkeypatch) -> None:
+    """P1-1: live multi-turn must send `tools`, preserve assistant `tool_calls`, and append `role: tool`."""
+    import core.multiturn as mt_mod
+
+    seen_requests: list[dict] = []
+
+    def fake_urlopen(req, timeout=60.0):  # noqa: ARG001
+        payload = json.loads(req.data.decode("utf-8"))
+        seen_requests.append(payload)
+        assert "tools" in payload and len(payload["tools"]) > 0
+        msgs = payload["messages"]
+        last_role = msgs[-1]["role"]
+
+        if last_role == "user":
+            user_txt = msgs[-1]["content"]
+            if "40%" in user_txt:
+                body = {
+                    "model": "mock-live-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_set_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "set_brightness",
+                                            "arguments": json.dumps({"sn": "NODE-A01", "level": 40}),
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 60, "completion_tokens": 20, "total_tokens": 80},
+                }
+            else:
+                reply_txt = (
+                    "已确认 NODE-A01，准备将亮度设为 80%。"
+                    if "80%" in user_txt
+                    else "请确认目标节点编号（SN）和目标亮度百分比。"
+                )
+                body = {
+                    "model": "mock-live-model",
+                    "choices": [{"message": {"role": "assistant", "content": reply_txt}}],
+                    "usage": {"prompt_tokens": 40, "completion_tokens": 15, "total_tokens": 55},
+                }
+        elif last_role == "tool":
+            # Verify prior assistant message preserved tool_calls and tool message echoed tool_call_id
+            assert msgs[-2]["role"] == "assistant" and msgs[-2].get("tool_calls")
+            assert msgs[-1]["tool_call_id"] == "call_set_1"
+            body = {
+                "model": "mock-live-model",
+                "choices": [{"message": {"role": "assistant", "content": "已更新参数：NODE-A01 亮度调整为 40%。"}}],
+                "usage": {"prompt_tokens": 90, "completion_tokens": 18, "total_tokens": 108},
+            }
+        else:
+            raise AssertionError(f"unexpected last role: {last_role}")
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self_inner):
+                return json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+        return _Resp()
+
+    monkeypatch.setattr(mt_mod.urllib.request, "urlopen", fake_urlopen)
+    ds_path = REPO_ROOT / "datasets" / "multiturn-trajectory-8.jsonl"
+    mt01 = json.loads(ds_path.read_text(encoding="utf-8").splitlines()[0])
+    res = mt_mod.run_multiturn_conversation(
+        mt01,
+        mode="live",
+        base_url="https://example.invalid/v1",
+        api_key="dummy-key",
+        model="mock-live-model",
+    )
+    assert res["allTurnsPassed"] is True
+    assert res["firstDriftTurn"] is None
+    assert len(seen_requests) == 4  # T1 + T2 + T3(tool_call) + T3(final)
+    assert any(tc["name"] == "set_brightness" for tc in res["turns"][2]["toolCallsAdded"])
+
+
+def test_external_target_restore_cancels_stale_delayed_write(tmp_path: Path) -> None:
+    """P1-2: delayed write queued BEFORE restore must NOT overwrite restored baseline after delay elapses."""
+    import time
+    import urllib.request
+    from scripts.external_target_server import start_target_server
+
+    db_file = tmp_path / "race.db"
+    server, port = start_target_server(db_path=str(db_file), port=0, initial_devices={"EXT-01": 50})
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # Queue a 500ms delayed write to level=80
+        req_w = urllib.request.Request(
+            f"{base}/api/devices/EXT-01/state?delay_ms=500",
+            data=json.dumps({"level": 80}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_w, timeout=3) as r:
+            assert r.status == 202
+
+        # Restore immediately (simulating poll timeout before 500ms commit lands)
+        req_r = urllib.request.Request(
+            f"{base}/api/devices/EXT-01/restore",
+            data=json.dumps({"level": 50}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_r, timeout=3) as r:
+            assert r.status == 200
+            assert json.loads(r.read().decode("utf-8"))["level"] == 50
+
+        # Wait past the original 500ms delay; DB must still be 50, NOT overwritten to 80
+        time.sleep(0.75)
+        with urllib.request.urlopen(f"{base}/api/devices/EXT-01", timeout=3) as r:
+            assert json.loads(r.read().decode("utf-8"))["level"] == 50
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_generic_web_state_hooks_require_allowed_hosts_and_block_redirects(tmp_path: Path) -> None:
+    """P1-3: missing/empty allowed_hosts must fail-closed; HTTP redirect to disallowed host must be blocked."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from adapters import AdapterConfig
+    from adapters.generic_web import GenericWebAdapter
+    from scripts.external_target_server import start_target_server
+
+    db_file = tmp_path / "allow.db"
+    server, port = start_target_server(db_path=str(db_file), port=0, initial_devices={"EXT-01": 50})
+    base = f"http://127.0.0.1:{port}"
+
+    class _RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return
+
+        def do_GET(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", "http://evil.example.invalid/steal")
+            self.end_headers()
+
+    redir_srv = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    redir_port = int(redir_srv.server_address[1])
+    threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+    try:
+        # Missing allowed_hosts -> fail-closed
+        no_hosts = GenericWebAdapter(
+            AdapterConfig(
+                site_key="generic_web",
+                base_url=base,
+                extra={
+                    "profile": {
+                        "state_hooks": {
+                            "read_url": f"{base}/api/devices/{{target_id}}",
+                            "restore_url": f"{base}/api/devices/{{target_id}}/restore",
+                        }
+                    }
+                },
+            )
+        )
+        with pytest.raises(ValueError, match="allowed_hosts"):
+            no_hosts.read_target_state("EXT-01")
+
+        # Empty allowed_hosts -> fail-closed
+        empty_hosts = GenericWebAdapter(
+            AdapterConfig(
+                site_key="generic_web",
+                base_url=base,
+                extra={
+                    "profile": {
+                        "state_hooks": {
+                            "read_url": f"{base}/api/devices/{{target_id}}",
+                            "allowed_hosts": [],
+                        }
+                    }
+                },
+            )
+        )
+        with pytest.raises(ValueError, match="allowed_hosts"):
+            empty_hosts.read_target_state("EXT-01")
+
+        # Redirect to another host -> blocked
+        redir_adapter = GenericWebAdapter(
+            AdapterConfig(
+                site_key="generic_web",
+                base_url=f"http://127.0.0.1:{redir_port}",
+                extra={
+                    "profile": {
+                        "state_hooks": {
+                            "read_url": f"http://127.0.0.1:{redir_port}/api/devices/{{target_id}}",
+                            "allowed_hosts": ["127.0.0.1"],
+                        }
+                    }
+                },
+            )
+        )
+        with pytest.raises(ValueError, match="redirect"):
+            redir_adapter.read_target_state("EXT-01")
+    finally:
+        redir_srv.shutdown()
+        redir_srv.server_close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_runner_eval_out_otel_preserves_nonzero_latency(tmp_path: Path) -> None:
+    """P1-4: `runner/run.py eval --out-otel` must convert `latencySec` to ms so spans have duration > 0."""
+    import subprocess
+
+    out_json = tmp_path / "eval.json"
+    out_otel = tmp_path / "otel.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER_DIR / "run.py"),
+            "eval",
+            "--dataset",
+            str(REPO_ROOT / "datasets" / "agent-eval-calibration-36.jsonl"),
+            "--adapter",
+            "mock",
+            "--out-json",
+            str(out_json),
+            "--out-otel",
+            str(out_otel),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=str(REPO_ROOT),
+    )
+    assert proc.returncode == 0, proc.stderr
+    otel_data = json.loads(out_otel.read_text(encoding="utf-8"))
+    exports = otel_data["exports"]
+    assert len(exports) == 36
+    first_root = exports[0]["spans"][0]
+    dur_ns = int(first_root["endTimeUnixNano"]) - int(first_root["startTimeUnixNano"])
+    assert dur_ns > 0, f"expected span duration > 0, got {dur_ns}"
+    assert exports[0]["metadata"]["schemaUrl"] == "https://opentelemetry.io/schemas/semconv-genai-dev/0.1.0-dev"
+
+
+def test_tool_args_match_empty_expected_fails_closed() -> None:
+    """P2-2: `tool_args_match` with missing or empty `expected` must fail-closed as config error."""
+    from core.judge import evaluate_run_rule
+
+    trace = {
+        "toolCalls": [
+            {"turn": 1, "name": "set_brightness", "arguments": {"sn": "NODE-01", "level": 60}, "status": "ok"}
+        ]
+    }
+    ans = "已成功完成设备亮度调节。"
+    r_missing = evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_args_match", "name": "set_brightness"}])
+    r_empty = evaluate_run_rule("q", ans, "completed", "", trace, assertions=[{"type": "tool_args_match", "name": "set_brightness", "expected": {}}])
+    assert r_missing["auto_verdict"] == "fail"
+    assert r_empty["auto_verdict"] == "fail"
+
+
+def test_probe_repeats_validation_and_single_run_consistency(monkeypatch, tmp_path: Path) -> None:
+    """P2-3: `--repeats 1` must emit `selfConsistencyRate: None`; invalid repeats must exit 2."""
+    import scripts.run_judge_probe as probe_mod
+
+    ds_path = REPO_ROOT / "datasets" / "judge-prompt-probe-v3.jsonl"
+    monkeypatch.setenv("LLM_API_KEY", "dummy-local-test-key")
+    monkeypatch.setattr(
+        probe_mod,
+        "_llm_judge_one_with_meta",
+        lambda **_kw: {
+            "verdict": "pass",
+            "reason": "stub",
+            "tokens": 50,
+            "tokenEstimated": False,
+            "latencySec": 0.1,
+            "parseError": False,
+            "promptHash": "0123456789abcdef",
+            "systemPromptHash": "fedcba9876543210",
+            "responseModel": "zai-org/GLM-5.3-Flash",
+            "usage": {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50},
+        },
+    )
+    out = tmp_path / "p1.json"
+    rc1 = probe_mod.main(["--dataset", str(ds_path), "--repeats", "1", "--out", str(out)])
+    assert rc1 == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["selfConsistencyRate"] is None
+
+    assert probe_mod.main(["--dataset", str(ds_path), "--repeats", "0", "--out", str(tmp_path / "p0.json")]) == 2
+    assert probe_mod.main(["--dataset", str(ds_path), "--repeats", "5", "--out", str(tmp_path / "p5.json")]) == 2
+
+
+

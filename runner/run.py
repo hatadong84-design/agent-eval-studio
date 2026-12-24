@@ -67,6 +67,7 @@ def main() -> int:
     p_eval.add_argument("--title", default="Agent Eval Studio · Offline Evaluation Report")
     p_eval.add_argument("--out-html", default="")
     p_eval.add_argument("--out-json", default="")
+    p_eval.add_argument("--out-otel", default="", help="Export experimental OTLP-compatible GenAI JSON trace")
     p_eval.add_argument("--json", action="store_true", help="Print raw JSON summary instead of human-readable output")
     p_eval.add_argument("--open", dest="open_browser", action="store_true", help="Open generated HTML report in browser")
     p_eval.add_argument("--fail-on-error", action="store_true")
@@ -134,6 +135,26 @@ def main() -> int:
                 print(f"  JSON 汇总：{Path(args.out_json).resolve()}")
             print("  提示：如需在脚本中读取原始 JSON，请追加 --json 参数。")
             print("")
+        if args.out_otel:
+            from core.otel_export import trace_to_otel_genai_json
+
+            otel_docs = [
+                trace_to_otel_genai_json(
+                    r.get("trace") or {"evidence": "blackbox", "toolCalls": []},
+                    request_model=str(summary.get("model") or summary.get("adapter") or ""),
+                    latency_ms=(
+                        float(r["latencyMs"])
+                        if r.get("latencyMs") is not None
+                        else float(r.get("latencySec") or 0.0) * 1000.0
+                    ),
+                )
+                for r in (summary.get("results") or [])
+            ]
+            otel_path = Path(args.out_otel)
+            otel_path.parent.mkdir(parents=True, exist_ok=True)
+            otel_path.write_text(json.dumps({"exports": otel_docs}, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+            if not args.json:
+                print(f"  OTel GenAI（experimental）：{otel_path.resolve()}")
         if args.open_browser and args.out_html:
             import webbrowser
 

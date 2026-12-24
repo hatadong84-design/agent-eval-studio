@@ -1,0 +1,19 @@
+# Example GenericWebAdapter preset demonstrating declarative YAML `state_hooks`
+# against the standalone zero-dependency HTTP + SQLite target server
+# (`python runner/scripts/external_target_server.py --port 8765`).
+
+sse:
+  url_pattern: "/api/chat"
+  event_type_field: "type"
+  delta_field: "delta"
+
+state_hooks:
+  source_name: "external_sqlite_http_api"
+  read_url: "http://127.0.0.1:8765/api/devices/{target_id}"
+  restore_url: "http://127.0.0.1:8765/api/devices/{target_id}/restore"
+  allowed_hosts:
+    - "127.0.0.1"
+    - "localhost"
+  timeout_sec: 5
+  readback_poll_attempts: 6
+  readback_poll_interval_ms: 150
