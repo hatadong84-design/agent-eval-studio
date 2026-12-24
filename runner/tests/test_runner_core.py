@@ -658,12 +658,19 @@ def test_llm_judge_prompt_does_not_leak_expected_verdict(monkeypatch: pytest.Mon
 
     captured: dict[str, str] = {}
 
-    def fake_call_openai_json(**kwargs):
+    def fake_call_openai_json_with_meta(**kwargs):
         captured["system_prompt"] = kwargs.get("system_prompt", "")
         captured["user_prompt"] = kwargs.get("user_prompt", "")
-        return ('{"verdict": "unsupported", "reason": "ok"}', 120, False, 0.2)
+        return {
+            "text": '{"verdict": "unsupported", "reason": "ok"}',
+            "tokens": 120,
+            "tokenEstimated": False,
+            "latencySec": 0.2,
+            "responseModel": "stub-judge",
+            "usage": {"prompt_tokens": 90, "completion_tokens": 30, "total_tokens": 120},
+        }
 
-    monkeypatch.setattr(mod, "_call_openai_json", fake_call_openai_json)
+    monkeypatch.setattr(mod, "_call_openai_json_with_meta", fake_call_openai_json_with_meta)
 
     # Signature check: must NOT accept expected_verdict
     import inspect

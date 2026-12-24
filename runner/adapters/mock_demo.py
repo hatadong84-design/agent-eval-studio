@@ -15,6 +15,7 @@ class MockDemoAdapter(SiteAdapter):
     """Drives `http://localhost:3000/demo-agent` with real Playwright clicks & SSE capture."""
 
     site_key = "mock_demo"
+    state_source_name = "demo_agent_state_api"
 
     def _base_origin(self) -> str:
         parsed = urllib.parse.urlparse(self.config.base_url)

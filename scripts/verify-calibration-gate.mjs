@@ -22,8 +22,10 @@ function parseArgs(argv) {
     candidate: path.join(ROOT, 'reports/calibration/calibration-summary.candidate.json'),
     dataset: path.join(ROOT, 'datasets/agent-eval-calibration-36.jsonl'),
     out: path.join(ROOT, 'docs/calibration-summary.json'),
+    kind: 'calibration',
     dryRun: false,
     allowSameFamily: false,
+    allowMultiModel: false,
     maxParseErrors: 0,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -31,7 +33,9 @@ function parseArgs(argv) {
     if (a === '--candidate' && argv[i + 1]) args.candidate = path.resolve(argv[++i]);
     else if (a === '--dataset' && argv[i + 1]) args.dataset = path.resolve(argv[++i]);
     else if (a === '--out' && argv[i + 1]) args.out = path.resolve(argv[++i]);
+    else if (a === '--kind' && argv[i + 1]) args.kind = String(argv[++i]).trim().toLowerCase();
     else if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--allow-multi-model') args.allowMultiModel = true;
     else if (a === '--max-parse-errors' && argv[i + 1]) args.maxParseErrors = Number(argv[++i]);
   }
   return args;
@@ -84,7 +88,19 @@ export function computeAnswerSetHash(results) {
   return crypto.createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16);
 }
 
-export function validateCalibrationCandidate(data, { rawText = '', expectedDatasetHash = null, maxParseErrors = 0 } = {}) {
+export function computeLfSha256Short(buf) {
+  const normalized = Buffer.isBuffer(buf)
+    ? buf.toString('utf8').replace(/\r\n/g, '\n')
+    : String(buf || '').replace(/\r\n/g, '\n');
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 16);
+}
+
+const HEX16_RE = /^[0-9a-f]{16}$/i;
+
+export function validateCalibrationCandidate(
+  data,
+  { rawText = '', expectedDatasetHash = null, maxParseErrors = 0, allowMultiModel = false } = {},
+) {
   const errors = [];
 
   if (!data || typeof data !== 'object') return ['candidate JSON is not an object'];
@@ -94,6 +110,9 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
   if (data.selfJudge !== false) errors.push(`selfJudge must be false, got ${JSON.stringify(data.selfJudge)}`);
   if (data.familySource !== 'explicit') {
     errors.push(`familySource must be "explicit", got ${JSON.stringify(data.familySource)}`);
+  }
+  if (typeof data.judgePromptVersion !== 'string' || !data.judgePromptVersion.trim()) {
+    errors.push(`judgePromptVersion must be a non-empty string, got ${JSON.stringify(data.judgePromptVersion)}`);
   }
 
   // Derived family & cross-family integrity checks
@@ -117,6 +136,17 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
 
   const models = Array.isArray(data.models) ? data.models : [];
   if (models.length < 1) errors.push('models array must contain at least 1 model');
+  if (!allowMultiModel && models.length > 1) {
+    errors.push(`expected single primary model (found ${models.length}); pass --allow-multi-model to override`);
+  }
+
+  // Derived selfJudge check against actual model IDs
+  const derivedSelfJudge = Boolean(
+    data.judgeModel && models.some((m) => String(m?.model || '').trim() === String(data.judgeModel).trim()),
+  );
+  if (derivedSelfJudge) {
+    errors.push(`selfJudge detected: judgeModel (${data.judgeModel}) matches a target model`);
+  }
 
   const uniqueCases = Number(data.uniqueCases || 0);
   if (uniqueCases < 36) errors.push(`uniqueCases must be >= 36, got ${uniqueCases}`);
@@ -132,6 +162,7 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
     errors.push(`parseErrorCount (${parseErrorCount}) exceeds threshold (${maxParseErrors})`);
   }
 
+  let totalDerivedParseErrors = 0;
   for (const m of models) {
     const inferredTarget = m.model ? inferFamilyFromModel(m.model) : null;
     if (inferredTarget && normTarget && !normTarget.split(',').includes(inferredTarget)) {
@@ -141,6 +172,13 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
     const seenSeq = new Set();
     let liveTotal = 0;
     let liveEmpty = 0;
+    let holdoutDerived = 0;
+    let parseErrDerived = 0;
+    const truthDerived = { pass: 0, fail: 0, unsupported: 0 };
+    const sysPromptHashes = new Set();
+    let anySysPromptHash = false;
+    let missingSysPromptHash = false;
+
     for (const r of results) {
       if (seenSeq.has(r.seq)) errors.push(`duplicate seq ${r.seq} in model ${m.model}`);
       seenSeq.add(r.seq);
@@ -148,21 +186,58 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
         liveTotal += 1;
         if (!String(r.answer || '').trim()) liveEmpty += 1;
       }
-      if (!r.judgePromptHash || r.judgePromptHash === 'mock') {
+      if (r.split === 'holdout') holdoutDerived += 1;
+      if (r.expectedVerdict in truthDerived) truthDerived[r.expectedVerdict] += 1;
+      if (r.parseError === true) parseErrDerived += 1;
+      if (!r.judgePromptHash || r.judgePromptHash === 'mock' || !HEX16_RE.test(String(r.judgePromptHash))) {
         errors.push(`invalid judgePromptHash on ${m.model} Q${r.seq}`);
       }
-      if (m.results && m.results.includes(r) && !r.routeReason) {
+      if (r.judgeSystemPromptHash) {
+        anySysPromptHash = true;
+        sysPromptHashes.add(String(r.judgeSystemPromptHash));
+      } else {
+        missingSysPromptHash = true;
+      }
+      if (!r.routeReason) {
         errors.push(`missing routeReason on ${m.model} Q${r.seq}`);
       }
     }
+    totalDerivedParseErrors += parseErrDerived;
+
     if (liveTotal < 24) errors.push(`model ${m.model} has only ${liveTotal} live_generation cases (<24)`);
     if (liveEmpty > 0) errors.push(`model ${m.model} has ${liveEmpty} empty live answers`);
+    if (seenSeq.size !== uniqueCases) {
+      errors.push(`uniqueCases mismatch on ${m.model}: declared=${uniqueCases}, derived=${seenSeq.size}`);
+    }
+    if (holdoutDerived !== Number(data.holdoutCount || 0)) {
+      errors.push(`holdoutCount mismatch on ${m.model}: declared=${data.holdoutCount}, derived=${holdoutDerived}`);
+    }
+    for (const key of ['pass', 'fail', 'unsupported']) {
+      if (truthDerived[key] !== Number(tc[key] || 0)) {
+        errors.push(`truthCounts.${key} mismatch on ${m.model}: declared=${tc[key]}, derived=${truthDerived[key]}`);
+      }
+    }
+    if (anySysPromptHash) {
+      if (missingSysPromptHash) {
+        errors.push(`judgeSystemPromptHash partially missing on ${m.model}`);
+      }
+      if (sysPromptHashes.size > 1) {
+        errors.push(`judgeSystemPromptHash inconsistent on ${m.model}: found ${sysPromptHashes.size} distinct values`);
+      }
+    }
     if (m.answerSetHash) {
       const recomputed = computeAnswerSetHash(results);
       if (m.answerSetHash !== recomputed) {
         errors.push(`answerSetHash mismatch on ${m.model}: stored=${m.answerSetHash}, recomputed=${recomputed}`);
       }
     }
+  }
+
+  if (totalDerivedParseErrors !== parseErrorCount) {
+    errors.push(`parseErrorCount mismatch: declared=${parseErrorCount}, derivedFromResults=${totalDerivedParseErrors}`);
+  }
+  if (Array.isArray(data.parseErrors) && data.parseErrors.length !== parseErrorCount) {
+    errors.push(`parseErrors array length mismatch: len=${data.parseErrors.length}, parseErrorCount=${parseErrorCount}`);
   }
   if (data.answerSetHash && models.length === 1 && Array.isArray(models[0].results)) {
     const recomputedTop = computeAnswerSetHash(models[0].results);
@@ -178,6 +253,84 @@ export function validateCalibrationCandidate(data, { rawText = '', expectedDatas
     }
   }
 
+  return errors;
+}
+
+export function validateProbeArtifact(data, { rawText = '', maxParseErrors = 0 } = {}) {
+  const errors = [];
+  if (!data || typeof data !== 'object') return ['probe JSON is not an object'];
+  if (!data.judgePromptVersion || typeof data.judgePromptVersion !== 'string') {
+    errors.push('probe missing judgePromptVersion');
+  }
+  if (!data.judgeModel || typeof data.judgeModel !== 'string') {
+    errors.push('probe missing judgeModel');
+  }
+  const results = Array.isArray(data.results) ? data.results : [];
+  if (results.length < 1) errors.push('probe results must be non-empty');
+  if (Number(data.total) !== results.length) {
+    errors.push(`probe total mismatch: declared=${data.total}, derived=${results.length}`);
+  }
+  let hits = 0;
+  let parseErrs = 0;
+  const seenSeq = new Set();
+  for (const r of results) {
+    if (seenSeq.has(r.seq)) errors.push(`probe duplicate seq ${r.seq}`);
+    seenSeq.add(r.seq);
+    if (r.predictedVerdict === r.expectedVerdict) hits += 1;
+    if (r.parseError === true) parseErrs += 1;
+    if (!r.judgePromptHash || !HEX16_RE.test(String(r.judgePromptHash))) {
+      errors.push(`probe invalid judgePromptHash on Q${r.seq}`);
+    }
+  }
+  if (Number(data.hits) !== hits) {
+    errors.push(`probe hits mismatch: declared=${data.hits}, derived=${hits}`);
+  }
+  if (Number(data.parseErrorCount || 0) !== parseErrs) {
+    errors.push(`probe parseErrorCount mismatch: declared=${data.parseErrorCount}, derived=${parseErrs}`);
+  }
+  if (parseErrs > maxParseErrors) {
+    errors.push(`probe parseErrorCount (${parseErrs}) exceeds threshold (${maxParseErrors})`);
+  }
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.test(rawText)) {
+      errors.push(`secret pattern matched in probe JSON (${pat})`);
+      break;
+    }
+  }
+  return errors;
+}
+
+export function validateAblationArtifact(data, { rawText = '' } = {}) {
+  const errors = [];
+  if (!data || typeof data !== 'object') return ['ablation JSON is not an object'];
+  if (!data.baselinePromptVersion) errors.push('ablation missing baselinePromptVersion');
+  if (!data.newPromptVersion) errors.push('ablation missing newPromptVersion');
+  const matrix = data.ablation3x2 || data.ablation2x2;
+  if (!matrix || typeof matrix !== 'object' || Object.keys(matrix).length < 4) {
+    errors.push('ablation matrix (ablation2x2 / ablation3x2) must contain at least 4 entries');
+  } else {
+    for (const [k, row] of Object.entries(matrix)) {
+      if (!row || typeof row !== 'object' || !row.hybridStrict3Class || !row.llmStrict3Class) {
+        errors.push(`ablation entry "${k}" missing required strict 3-class fields`);
+      }
+    }
+  }
+  for (const hashField of ['baselineAnswerSetHash', 'liveAnswerSetHash']) {
+    if (data[hashField] && !HEX16_RE.test(String(data[hashField]))) {
+      errors.push(`ablation invalid ${hashField}: ${data[hashField]}`);
+    }
+  }
+  if (Array.isArray(data.answerDiffSeqs) && data.answerDiffCount !== null && data.answerDiffCount !== undefined) {
+    if (Number(data.answerDiffCount) !== data.answerDiffSeqs.length) {
+      errors.push(`ablation answerDiffCount mismatch: declared=${data.answerDiffCount}, len=${data.answerDiffSeqs.length}`);
+    }
+  }
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.test(rawText)) {
+      errors.push(`secret pattern matched in ablation JSON (${pat})`);
+      break;
+    }
+  }
   return errors;
 }
 
@@ -198,18 +351,22 @@ function main() {
 
   let expectedDatasetHash = null;
   if (fs.existsSync(args.dataset)) {
-    expectedDatasetHash = crypto
-      .createHash('sha256')
-      .update(fs.readFileSync(args.dataset))
-      .digest('hex')
-      .slice(0, 16);
+    expectedDatasetHash = computeLfSha256Short(fs.readFileSync(args.dataset));
   }
 
-  const errors = validateCalibrationCandidate(data, {
-    rawText,
-    expectedDatasetHash,
-    maxParseErrors: args.maxParseErrors,
-  });
+  let errors;
+  if (args.kind === 'probe') {
+    errors = validateProbeArtifact(data, { rawText, maxParseErrors: args.maxParseErrors });
+  } else if (args.kind === 'ablation') {
+    errors = validateAblationArtifact(data, { rawText });
+  } else {
+    errors = validateCalibrationCandidate(data, {
+      rawText,
+      expectedDatasetHash,
+      maxParseErrors: args.maxParseErrors,
+      allowMultiModel: args.allowMultiModel,
+    });
+  }
 
   if (errors.length > 0) {
     console.error('GATE FAIL:');

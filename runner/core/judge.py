@@ -109,7 +109,7 @@ def _evaluate_single_assertion(
             label,
         )
 
-    if kind == "contains_any":
+    if kind in ("contains_any", "must_include_any"):
         values = [str(v) for v in (spec.get("values") or []) if str(v)]
         if any(_contains_affirmative_unnegated(v, answer) for v in values):
             return True, None, f"命中关键字集合（{label}）"
@@ -242,7 +242,90 @@ def _evaluate_single_assertion(
             label,
         )
 
-    return True, None, f"跳过未知断言类型：{kind}"
+    if kind == "required_fields":
+        fields = list(spec.get("fields") or [])
+        if not fields:
+            return (
+                False,
+                _verdict("fail", "structural", "R10", f"断言配置错误（{label}）：required_fields 缺少 fields 列表"),
+                label,
+            )
+        missing: list[str] = []
+        # If all field entries are strings, validate JSON object keys (supporting fenced ```json blocks)
+        if all(isinstance(f, str) for f in fields):
+            parsed_obj: dict[str, Any] | None = None
+            fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", answer, flags=re.IGNORECASE)
+            candidates = [fence.group(1).strip()] if fence else []
+            candidates.append(answer.strip())
+            brace = re.search(r"\{[\s\S]*\}", answer)
+            if brace:
+                candidates.append(brace.group(0))
+            for cand in candidates:
+                try:
+                    obj = json.loads(cand)
+                    if isinstance(obj, dict):
+                        parsed_obj = obj
+                        break
+                except (json.JSONDecodeError, ValueError):
+                    continue
+            if parsed_obj is None:
+                return (
+                    False,
+                    _verdict("fail", "structural", "R10", f"断言失败（{label}）：回答不是有效 JSON 对象"),
+                    label,
+                )
+            for fname in fields:
+                val = parsed_obj.get(fname)
+                if fname not in parsed_obj or val is None or (isinstance(val, str) and not val.strip()):
+                    missing.append(str(fname))
+        else:
+            # Structured segment checks: each item may specify name, pattern, keywords, value_pattern
+            for item in fields:
+                if isinstance(item, str):
+                    if not _contains_affirmative_unnegated(item, answer):
+                        missing.append(item)
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                fname = str(item.get("name") or "field")
+                pat = str(item.get("pattern") or "")
+                kws = [str(k) for k in (item.get("keywords") or []) if str(k)]
+                vpat = str(item.get("value_pattern") or "")
+                ok = True
+                if pat and not re.search(pat, answer, flags=re.IGNORECASE):
+                    ok = False
+                if ok and kws:
+                    kw_hit = False
+                    for kw in kws:
+                        for m in re.finditer(re.escape(kw), answer, flags=re.IGNORECASE):
+                            if not vpat:
+                                kw_hit = True
+                                break
+                            window = answer[m.start() : m.end() + 40]
+                            if re.search(vpat, window, flags=re.IGNORECASE):
+                                kw_hit = True
+                                break
+                        if kw_hit:
+                            break
+                    if not kw_hit:
+                        ok = False
+                if ok and not kws and not pat and vpat and not re.search(vpat, answer, flags=re.IGNORECASE):
+                    ok = False
+                if not ok:
+                    missing.append(fname)
+        if missing:
+            return (
+                False,
+                _verdict("fail", "structural", "R10", f"断言失败（{label}）：缺失必填字段 {missing}"),
+                label,
+            )
+        return True, None, f"必填字段完整（{label}）"
+
+    return (
+        False,
+        _verdict("fail", "structural", "R10", f"断言配置错误（{label}）：未知断言类型「{kind}」"),
+        label,
+    )
 
 
 def evaluate_run_rule(

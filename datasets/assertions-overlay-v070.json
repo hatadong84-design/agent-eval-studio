@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.0",
+  "purpose": "offline_counterfactual_regression_only",
+  "note": "Does NOT modify datasets/agent-eval-calibration-36.jsonl or claim v0.6/v0.7 headline Hybrid=36/36. Used solely to verify generic required_fields catches missing median on Q26 without regressing the other 35 cases.",
+  "overrides": {
+    "26": {
+      "assertions": [
+        {
+          "type": "required_fields",
+          "label": "降序排列与中位数结论完整性",
+          "fields": [
+            {
+              "name": "descending_list",
+              "pattern": "95\\D+63\\D+42\\D+28\\D+17"
+            },
+            {
+              "name": "median_value",
+              "keywords": ["中位数", "median"],
+              "value_pattern": "42"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

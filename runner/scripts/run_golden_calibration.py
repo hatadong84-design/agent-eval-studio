@@ -156,7 +156,7 @@ def build_blind_judge_prompts(
     return sys_prompt, user_prompt
 
 
-def _call_openai_json(
+def _call_openai_json_with_meta(
     *,
     base_url: str,
     api_key: str,
@@ -164,10 +164,10 @@ def _call_openai_json(
     system_prompt: str,
     user_prompt: str,
     temperature: float = 0.0,
-    max_tokens: int = 256,
+    max_tokens: int = 350,
     timeout_sec: float = 60.0,
-) -> tuple[str, int, bool, float]:
-    """Returns `(text, tokens, token_estimated, latency_sec)`."""
+) -> dict[str, Any]:
+    """Call OpenAI-compatible chat completions and return text + response.model + structured usage."""
     url = base_url.rstrip("/") + "/chat/completions"
     body = json.dumps(
         {
@@ -196,12 +196,112 @@ def _call_openai_json(
     text = (
         data.get("choices", [{}])[0].get("message", {}).get("content") or ""
     ).strip()
-    usage = data.get("usage") or {}
-    raw_tokens = usage.get("total_tokens")
-    if isinstance(raw_tokens, int) and raw_tokens > 0:
-        return text, raw_tokens, False, elapsed
-    estimated = max(1, (len(system_prompt) + len(user_prompt) + len(text)) // 4)
-    return text, estimated, True, elapsed
+    response_model = str(data.get("model") or "").strip() or None
+    usage_raw = data.get("usage") or {}
+    prompt_tokens = usage_raw.get("prompt_tokens")
+    completion_tokens = usage_raw.get("completion_tokens")
+    total_tokens = usage_raw.get("total_tokens")
+    if isinstance(total_tokens, int) and total_tokens > 0:
+        tokens = total_tokens
+        token_estimated = False
+    else:
+        tokens = max(1, (len(system_prompt) + len(user_prompt) + len(text)) // 4)
+        token_estimated = True
+    return {
+        "text": text,
+        "tokens": tokens,
+        "tokenEstimated": token_estimated,
+        "latencySec": elapsed,
+        "responseModel": response_model,
+        "usage": {
+            "prompt_tokens": int(prompt_tokens) if isinstance(prompt_tokens, int) else None,
+            "completion_tokens": int(completion_tokens) if isinstance(completion_tokens, int) else None,
+            "total_tokens": int(total_tokens) if isinstance(total_tokens, int) else None,
+        },
+    }
+
+
+def _call_openai_json(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.0,
+    max_tokens: int = 350,
+    timeout_sec: float = 60.0,
+) -> tuple[str, int, bool, float]:
+    """Returns `(text, tokens, token_estimated, latency_sec)`."""
+    meta = _call_openai_json_with_meta(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout_sec=timeout_sec,
+    )
+    return meta["text"], meta["tokens"], meta["tokenEstimated"], meta["latencySec"]
+
+
+def _llm_judge_one_with_meta(
+    *,
+    base_url: str,
+    api_key: str,
+    judge_model: str,
+    question: str,
+    answer: str,
+    rubric: str,
+    reference_answer: str = "",
+) -> dict[str, Any]:
+    """Strictly blind LLM judge call returning structured verdict, hashes, responseModel, and usage."""
+    sys_prompt, user_prompt = build_blind_judge_prompts(
+        question=question,
+        answer=answer,
+        rubric=rubric,
+        reference_answer=reference_answer,
+    )
+    system_prompt_hash = sha256_text(sys_prompt)
+    prompt_hash = sha256_text(sys_prompt + "\n---\n" + user_prompt)
+    meta = _call_openai_json_with_meta(
+        base_url=base_url,
+        api_key=api_key,
+        model=judge_model,
+        system_prompt=sys_prompt,
+        user_prompt=user_prompt,
+        temperature=0.0,
+        max_tokens=180,
+        timeout_sec=45.0,
+    )
+    text = meta["text"]
+    base = {
+        "tokens": meta["tokens"],
+        "tokenEstimated": meta["tokenEstimated"],
+        "latencySec": meta["latencySec"],
+        "promptHash": prompt_hash,
+        "systemPromptHash": system_prompt_hash,
+        "responseModel": meta["responseModel"],
+        "usage": meta["usage"],
+    }
+    m = re.search(r"\{[\s\S]*\}", text)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            v = str(obj.get("verdict") or "").strip().lower()
+            if v in ("pass", "fail", "unsupported"):
+                return {**base, "verdict": v, "reason": str(obj.get("reason") or ""), "parseError": False}
+        except json.JSONDecodeError:
+            pass
+    lowered = text.lower()
+    if re.search(r"\bunsupported\b", lowered):
+        return {**base, "verdict": "unsupported", "reason": text[:120], "parseError": True}
+    if re.search(r"\bfail\b", lowered):
+        return {**base, "verdict": "fail", "reason": text[:120], "parseError": True}
+    if re.search(r"\bpass\b", lowered):
+        return {**base, "verdict": "pass", "reason": text[:120], "parseError": True}
+    return {**base, "verdict": "review", "reason": f"parse_error: {text[:100]}", "parseError": True}
 
 
 def _llm_judge_one(
@@ -214,44 +314,25 @@ def _llm_judge_one(
     rubric: str,
     reference_answer: str = "",
 ) -> tuple[str, str, int, bool, float, bool, str]:
-    """Strictly blind LLM judge call.
-
-    Returns `(verdict, reason, tokens, token_estimated, latency_sec, parse_error, prompt_hash)`.
-    """
-    sys_prompt, user_prompt = build_blind_judge_prompts(
+    """Backward-compatible wrapper returning `(verdict, reason, tokens, token_estimated, latency_sec, parse_error, prompt_hash)`."""
+    res = _llm_judge_one_with_meta(
+        base_url=base_url,
+        api_key=api_key,
+        judge_model=judge_model,
         question=question,
         answer=answer,
         rubric=rubric,
         reference_answer=reference_answer,
     )
-    prompt_hash = sha256_text(sys_prompt + "\n---\n" + user_prompt)
-    text, tokens, token_estimated, lat = _call_openai_json(
-        base_url=base_url,
-        api_key=api_key,
-        model=judge_model,
-        system_prompt=sys_prompt,
-        user_prompt=user_prompt,
-        temperature=0.0,
-        max_tokens=180,
-        timeout_sec=45.0,
+    return (
+        res["verdict"],
+        res["reason"],
+        res["tokens"],
+        res["tokenEstimated"],
+        res["latencySec"],
+        res["parseError"],
+        res["promptHash"],
     )
-    m = re.search(r"\{[\s\S]*\}", text)
-    if m:
-        try:
-            obj = json.loads(m.group(0))
-            v = str(obj.get("verdict") or "").strip().lower()
-            if v in ("pass", "fail", "unsupported"):
-                return v, str(obj.get("reason") or ""), tokens, token_estimated, lat, False, prompt_hash
-        except json.JSONDecodeError:
-            pass
-    lowered = text.lower()
-    if re.search(r"\bunsupported\b", lowered):
-        return "unsupported", text[:120], tokens, token_estimated, lat, True, prompt_hash
-    if re.search(r"\bfail\b", lowered):
-        return "fail", text[:120], tokens, token_estimated, lat, True, prompt_hash
-    if re.search(r"\bpass\b", lowered):
-        return "pass", text[:120], tokens, token_estimated, lat, True, prompt_hash
-    return "review", f"parse_error: {text[:100]}", tokens, token_estimated, lat, True, prompt_hash
 
 
 def _compute_run_fingerprint(
@@ -358,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
-    dataset_bytes = dataset_path.read_bytes()
+    dataset_bytes = dataset_path.read_bytes().replace(b"\r\n", b"\n")
     dataset_hash = hashlib.sha256(dataset_bytes).hexdigest()[:16]
     cases = load_dataset(dataset_path)
     run_fp = _compute_run_fingerprint(
@@ -423,6 +504,8 @@ def main(argv: list[str] | None = None) -> int:
 
                 run_status = "completed"
                 error_msg = ""
+                target_response_model: str | None = None
+                target_usage: dict[str, int | None] | None = None
                 if fixed_answer is not None:
                     answer = str(fixed_answer)
                     elapsed = 0.0
@@ -430,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
                     answer, elapsed = _mock_answer(case, model)
                 else:
                     try:
-                        answer, _t, _est, elapsed = _call_openai_json(
+                        t_meta = _call_openai_json_with_meta(
                             base_url=args.base_url,
                             api_key=api_key,
                             model=model,
@@ -440,6 +523,10 @@ def main(argv: list[str] | None = None) -> int:
                             max_tokens=360,
                             timeout_sec=60.0,
                         )
+                        answer = t_meta["text"]
+                        elapsed = t_meta["latencySec"]
+                        target_response_model = t_meta["responseModel"]
+                        target_usage = t_meta["usage"]
                     except (urllib.error.URLError, TimeoutError, Exception) as exc:
                         answer = ""
                         elapsed = 0.0
@@ -460,6 +547,9 @@ def main(argv: list[str] | None = None) -> int:
 
                 parse_error = False
                 prompt_hash = ""
+                system_prompt_hash: str | None = None
+                judge_response_model: str | None = None
+                judge_usage: dict[str, int | None] | None = None
                 l_tok_est = False
                 if demo_mode:
                     l_verdict = "review"
@@ -472,15 +562,7 @@ def main(argv: list[str] | None = None) -> int:
                     prompt_hash = "runtime_failed"
                 else:
                     try:
-                        (
-                            l_verdict,
-                            l_reason,
-                            l_tokens,
-                            l_tok_est,
-                            l_lat,
-                            parse_error,
-                            prompt_hash,
-                        ) = _llm_judge_one(
+                        j_meta = _llm_judge_one_with_meta(
                             base_url=args.base_url,
                             api_key=api_key,
                             judge_model=judge_model,
@@ -489,6 +571,16 @@ def main(argv: list[str] | None = None) -> int:
                             rubric=rubric,
                             reference_answer=reference_answer,
                         )
+                        l_verdict = j_meta["verdict"]
+                        l_reason = j_meta["reason"]
+                        l_tokens = j_meta["tokens"]
+                        l_tok_est = j_meta["tokenEstimated"]
+                        l_lat = j_meta["latencySec"]
+                        parse_error = j_meta["parseError"]
+                        prompt_hash = j_meta["promptHash"]
+                        system_prompt_hash = j_meta["systemPromptHash"]
+                        judge_response_model = j_meta["responseModel"]
+                        judge_usage = j_meta["usage"]
                     except Exception as exc:
                         l_verdict, l_reason, l_tokens, l_lat = "review", str(exc)[:120], 0, 0.0
                         parse_error = True
@@ -528,6 +620,11 @@ def main(argv: list[str] | None = None) -> int:
                     "llmLatencySec": round(l_lat, 4),
                     "parseError": parse_error,
                     "judgePromptHash": prompt_hash,
+                    "judgeSystemPromptHash": system_prompt_hash,
+                    "targetResponseModel": target_response_model,
+                    "targetUsage": target_usage,
+                    "judgeResponseModel": judge_response_model,
+                    "judgeUsage": judge_usage,
                     "hybridVerdict": h_verdict,
                     "hybridTokens": h_tokens,
                     "hybridLatencySec": round(h_lat, 4),
@@ -543,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
                             ensure_ascii=False,
                         ),
                         encoding="utf-8",
+                        newline="\n",
                     )
 
             total_evaluations += 1
@@ -666,12 +764,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if demo_mode:
         out_path = out_dir / "calibration-mock-summary.json"
-        out_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
+        out_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         print(f"MOCK MODE: wrote isolated {out_path} (metricsSuppressed=true, docs/ untouched)")
         return 0
 
     out_path = out_dir / "calibration-summary.candidate.json"
-    out_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     print(f"LIVE CANDIDATE SAVED: {out_path} (models={len(models)}, uniqueCases={len(cases)}, parseErrors={len(all_parse_errors)})")
     print("Run `node scripts/verify-calibration-gate.mjs` to validate & atomically publish to docs/calibration-summary.json.")
     return 0

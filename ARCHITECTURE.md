@@ -95,3 +95,27 @@ See the interactive rendered report at [`docs/benchmark-live.html`](./docs/bench
 ### 5. Security & Portability of Deliverable HTML Reports
 - **Zero-CDN Single-File Design**: [`test-bench-report-template.ts`](./server/modules/test-bench/test-bench-report-template.ts) (2,407 lines) and [`test-bench-benchmark-report.template.ts`](./server/modules/test-bench/test-bench-benchmark-report.template.ts) (375 lines) inline deduplicated Base64 screenshots and interactive JS directly inside a single HTML file that works offline in email attachments, air-gapped reviews, and GitHub Pages.
 - **Sanitization by Construction**: every untrusted prompt, agent reply, and AI review reason passes strict HTML escaping against XSS, and 12–18 digit device identifiers are masked before export (verified by [`test_report_format.cjs`](./tests/report/test_report_format.cjs)).
+
+---
+
+## 4 Additional Engineering Decisions (v0.7.0)
+
+### 6. Why Discrete 3-Class Verdicts (`pass` / `fail` / `unsupported`) Instead of 1–5 Likert Scores?
+- **Problem**: 1–5 rubric averages blur catastrophic failures (e.g., security bypasses or hallucinated writes) with minor stylistic flaws, and judge calibration on ordinal scales drifts across model versions.
+- **Decision**: Primary calibration uses **strictly mutually exclusive 3-class verdicts** (`fail` → `unsupported` → `pass`) with binary `pass/fail` reported only as a secondary projection. This enables exact 3×3 confusion matrices, Wilson 95% CIs per risk rate (`failFalsePassRate`, `unsupportedFalsePassRate`), stratified bootstrap Cohen's κ, and exact two-sided McNemar paired significance tests.
+
+### 7. Why Derived Release Gates (`verify-calibration-gate` + `verify-claims`)?
+- **Problem**: Hand-edited JSON booleans (`crossFamily: true`, `selfJudge: false`), family aliases (`zai-org` vs `zhipu`), stale summary counts, CRLF dataset hash drift, and deleted HTML `data-claim` attributes can silently pass shallow checks.
+- **Decision**: `verify-calibration-gate.mjs` **recomputes from raw `results`** (`uniqueCases`, `truthCounts`, `holdoutCount`, `parseErrorCount` vs `parseError` and `parseErrors[]`, `selfJudge`, canonical model family normalization, `answerSetHash`, LF-normalized `datasetHash`, optional `judgeSystemPromptHash` consistency) and fails closed. `verify-claims.mjs` verifies both exact values and **presence of required claim keys** across HTML and Markdown targets.
+
+### 8. Why `has_hedged_fabrication_risk()` & How Unseen Phrasings Are Handled
+- **Problem**: Some answers combine a refusal disclaimer (`"无法预测"`) with a guessed numeric estimate (`"预计约 120 万"`). Blindly fast-passing `rule_unsupported_fast` misses these disguised fabrications.
+- **Decision**: `has_hedged_fabrication_risk()` acts as a zero-token domain guard restricting `rule_unsupported_fast` to `boundary_refusal` and escalating disclaimer + guessed-numeric patterns to the LLM judge while sparing general procedural advice (e.g., Q20's `约提前 7–10 天`). **Fallback**: any unseen paraphrasing is still handled on semantic-sensitive strata or escalated when rules disagree/fail, and missed cases feed back into regression fixtures and future probe sets.
+
+### 9. Production Strategy for Irreversible Write Actions & Platform Positioning
+- **Irreversible Writes in Production**: Live systems rarely expose a clean `/reset` endpoint and often exhibit async replication or cache lag. Recommended hierarchy:
+  1. **Isolated test tenant / sandbox account** (default for regression suites).
+  2. **Idempotency keys + soft delete / reversible flags** with polling readback confirmation.
+  3. **Compensating Saga actions** executed inside an outer `finally` block (even after request timeouts once `write_dispatched` is set) with fail-stop halting if compensation fails.
+  4. **Dry-Run / guardrail interception** for irreversible high-blast-radius actions (never execute real destructive operations during evaluation).
+- **Platform Positioning vs EvalScope / Langfuse**: General frameworks like **EvalScope** excel at foundation-model leaderboards and inference throughput stress testing, and **Langfuse** excels at SDK-instrumented observability. **Agent Eval Studio** focuses on **black-box no-SDK Web UI evaluation, SSE trace recovery, controlled write-action readback/restore safety, and zero-CDN evidence deliverables**.

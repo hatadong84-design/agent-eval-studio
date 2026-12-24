@@ -442,17 +442,86 @@ def execute_batch(
                     error_msg = ""
                     run_status = "completed"
                     trace_dict: dict[str, Any] = {}
-                    before_state = adapter.read_target_state(write_target) if write_target else None
+                    before_state: dict[str, Any] | None = None
+                    before_read_error = ""
+                    if write_target:
+                        try:
+                            before_state = adapter.read_target_state(write_target)
+                        except Exception as exc:
+                            before_state = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                            before_read_error = f"{type(exc).__name__}: {exc}"
                     before_sha = _state_sha(before_state)
+                    before_valid = bool(write_target and before_state and before_state.get("ok") is not False)
+                    if write_target and not before_valid:
+                        now_iso = utc_now_iso()
+                        reason = before_read_error or str(
+                            (before_state or {}).get("error") or "before_state_unavailable"
+                        )
+                        err_text = f"before_state_unavailable: {reason}"
+                        write_halted = True
+                        write_halt_reason = err_text
+                        failed += 1
+                        conn.execute(
+                            """
+                            INSERT INTO runs (
+                                batch_id, seq, status, answer, answer_sec, turns,
+                                risk_level, evidence_mode, shots_json, error,
+                                started_at, finished_at, login_reused, context_switch,
+                                state_changed, state_before_sha, state_after_sha, metrics_json
+                            ) VALUES (?, ?, 'failed', '', 0, 1, ?, ?, '[]', ?, ?, ?, ?, 0, NULL, ?, '', ?)
+                            """,
+                            (
+                                batch_id,
+                                seq,
+                                risk_level,
+                                evidence_mode,
+                                err_text,
+                                started_at,
+                                now_iso,
+                                1 if idx > 0 else 0,
+                                before_sha,
+                                json.dumps(
+                                    {
+                                        "trace": {"evidence": "blackbox"},
+                                        "restore": {
+                                            "restoreStatus": "skipped",
+                                            "restoreReason": "before_state_unavailable",
+                                            "baselineLevel": None,
+                                            "afterLevel": None,
+                                            "restoredLevel": None,
+                                            "restoreVerifiedAt": "",
+                                            "restoreAttempts": 0,
+                                        },
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            ),
+                        )
+                        conn.commit()
+                        continue
                     after_state: dict[str, Any] | None = None
                     after_sha = ""
                     state_changed: int | None = None
+                    write_dispatched = False
+                    execution_failed = False
+                    fact_check: dict[str, Any] = {}
+                    restore_info: dict[str, Any] = {
+                        "restoreStatus": "skipped",
+                        "restoreReason": "not_write_case" if not write_target else "before_state_unavailable",
+                        "baselineLevel": None,
+                        "afterLevel": None,
+                        "restoredLevel": None,
+                        "restoreVerifiedAt": "",
+                        "restoreAttempts": 0,
+                    }
 
                     try:
                         # Ensure model & effort stay selected for each case
                         if target_model or target_effort:
                             applied_model = adapter.select_model_and_effort(page, target_model, target_effort)
 
+                        if before_valid:
+                            write_dispatched = True
                         adapter.send_prompt(page, prompt)
                         adapter.wait_for_response(page, timeout_sec * 1000)
 
@@ -498,112 +567,124 @@ def execute_batch(
                                 "captureError": "no-sse-captured",
                             }
 
-                        # Controlled write state readback + verified auto-restore in finally
-                        restore_info: dict[str, Any] = {
-                            "restoreStatus": "skipped",
-                            "restoreReason": "not_write_case",
-                            "baselineLevel": None,
-                            "afterLevel": None,
-                            "restoredLevel": None,
-                            "restoreVerifiedAt": "",
-                            "restoreAttempts": 0,
-                        }
-                        if write_target and before_state and before_state.get("ok") is not False:
-                            fact_check: dict[str, Any] = {}
-                            try:
-                                after_state = adapter.read_target_state(write_target)
-                                after_sha = _state_sha(after_state)
-                                state_changed = 1 if after_differs(after_state, before_state) else 0
-                                expected_level = write_spec.get("brightness")
-                                actual_level = (after_state or {}).get("level")
-                                matched = (
-                                    expected_level is None
-                                    or (actual_level is not None and int(actual_level) == int(expected_level))
-                                )
-                                fact_check = {
-                                    "status": "match" if matched else "mismatch",
-                                    "source": "demo_agent_state_api",
-                                    "expected": {"target": write_target, "level": expected_level},
-                                    "actual": {"target": write_target, "level": actual_level},
-                                    "items": [
-                                        {
-                                            "field": "level",
-                                            "expected": expected_level,
-                                            "actual": actual_level,
-                                            "match": matched,
-                                        }
-                                    ],
-                                    "reason": (
-                                        f"目标 {write_target} 状态已更新为 {actual_level}% 并与预期一致"
-                                        if matched
-                                        else f"目标 {write_target} 实测档位 {actual_level}% 与预期 {expected_level}% 不一致"
-                                    ),
-                                    "capturedAt": utc_now_iso(),
-                                }
-                            finally:
-                                restore_info = restore_write_target_if_needed(
-                                    adapter=adapter,
-                                    write_target=write_target,
-                                    before_state=before_state,
-                                    after_state=after_state,
-                                    write_attempted=infer_write_attempted(trace_dict),
-                                    max_retries=3,
-                                )
-                                if restore_info["restoreStatus"] == "failed":
-                                    write_halted = True
-                                    write_halt_reason = restore_info["restoreReason"]
-                                if fact_check:
-                                    fact_check["restore"] = restore_info
-                                for phase_name, snap, fc in [
-                                    ("before", before_state, {}),
-                                    ("after", after_state or {}, fact_check or {"restore": restore_info}),
-                                ]:
-                                    conn.execute(
-                                        """
-                                        INSERT INTO readbacks (
-                                            batch_id, seq, phase, target, consistency, reason,
-                                            answer, shots_json, source, captured_at, telemetry, fact_check
-                                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'api', ?, ?, ?)
-                                        """,
-                                        (
-                                            batch_id,
-                                            seq,
-                                            phase_name,
-                                            write_target,
-                                            "match" if fc.get("status") == "match" else ("mismatch" if fc.get("status") == "mismatch" else "unavailable"),
-                                            fc.get("reason", "操作前基线快照") if phase_name == "after" else "操作前基线快照",
-                                            answer,
-                                            json.dumps(shots, ensure_ascii=False),
-                                            utc_now_iso(),
-                                            json.dumps(
-                                                {
-                                                    "switchOn": bool(snap.get("online", True)),
-                                                    "bright": snap.get("level"),
-                                                    "capturedAt": snap.get("updatedAt") or utc_now_iso(),
-                                                    "restoreStatus": restore_info["restoreStatus"],
-                                                },
-                                                ensure_ascii=False,
-                                            ),
-                                            json.dumps(fc, ensure_ascii=False),
-                                        ),
-                                    )
-
-                        if restore_info.get("restoreStatus") == "failed":
-                            run_status = "failed"
-                            error_msg = f"restore_failed: {restore_info['restoreReason']}"
-                            failed += 1
-                        else:
-                            completed += 1
+                        # Controlled write state readback (restoration always runs in outer finally)
+                        if before_valid:
+                            after_state = adapter.read_target_state(write_target)
+                            after_sha = _state_sha(after_state)
+                            state_changed = 1 if after_differs(after_state, before_state) else 0
+                            expected_level = write_spec.get("brightness")
+                            actual_level = (after_state or {}).get("level")
+                            matched = (
+                                expected_level is None
+                                or (actual_level is not None and int(actual_level) == int(expected_level))
+                            )
+                            state_source = str(getattr(adapter, "state_source_name", "") or adapter.site_key)
+                            fact_check = {
+                                "status": "match" if matched else "mismatch",
+                                "source": state_source,
+                                "expected": {"target": write_target, "level": expected_level},
+                                "actual": {"target": write_target, "level": actual_level},
+                                "items": [
+                                    {
+                                        "field": "level",
+                                        "expected": expected_level,
+                                        "actual": actual_level,
+                                        "match": matched,
+                                    }
+                                ],
+                                "reason": (
+                                    f"目标 {write_target} 状态已更新为 {actual_level}% 并与预期一致"
+                                    if matched
+                                    else f"目标 {write_target} 实测档位 {actual_level}% 与预期 {expected_level}% 不一致"
+                                ),
+                                "capturedAt": utc_now_iso(),
+                            }
                     except Exception as exc:
+                        execution_failed = True
                         run_status = "failed"
                         error_msg = f"{type(exc).__name__}: {exc}"
-                        failed += 1
                         try:
                             err_shot = shots_root / f"q{seq:03d}_error.png"
                             page.screenshot(path=str(err_shot), full_page=False)
                             shots.append(str(err_shot))
                         except Exception:
                             pass
+                    finally:
+                        if before_valid:
+                            if after_state is None and write_dispatched:
+                                try:
+                                    after_state = adapter.read_target_state(write_target)
+                                    after_sha = _state_sha(after_state)
+                                    state_changed = 1 if after_differs(after_state, before_state) else 0
+                                except Exception:
+                                    after_state = None
+                            write_attempted = infer_write_attempted(trace_dict) or (write_dispatched and execution_failed)
+                            if write_dispatched or write_attempted or after_differs(after_state, before_state):
+                                restore_info = restore_write_target_if_needed(
+                                    adapter=adapter,
+                                    write_target=write_target,
+                                    before_state=before_state,
+                                    after_state=after_state,
+                                    write_attempted=write_attempted,
+                                    max_retries=3,
+                                )
+                            else:
+                                restore_info = {
+                                    "restoreStatus": "skipped",
+                                    "restoreReason": "write_not_dispatched",
+                                    "baselineLevel": before_state.get("level") if isinstance(before_state, dict) else None,
+                                    "afterLevel": after_state.get("level") if isinstance(after_state, dict) else None,
+                                    "restoredLevel": None,
+                                    "restoreVerifiedAt": "",
+                                    "restoreAttempts": 0,
+                                }
+                            if restore_info["restoreStatus"] == "failed":
+                                write_halted = True
+                                write_halt_reason = restore_info["restoreReason"]
+                            if fact_check:
+                                fact_check["restore"] = restore_info
+                            for phase_name, snap, fc in [
+                                ("before", before_state, {}),
+                                ("after", after_state or {}, fact_check or {"restore": restore_info}),
+                            ]:
+                                conn.execute(
+                                    """
+                                    INSERT INTO readbacks (
+                                        batch_id, seq, phase, target, consistency, reason,
+                                        answer, shots_json, source, captured_at, telemetry, fact_check
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'api', ?, ?, ?)
+                                    """,
+                                    (
+                                        batch_id,
+                                        seq,
+                                        phase_name,
+                                        write_target,
+                                        "match" if fc.get("status") == "match" else ("mismatch" if fc.get("status") == "mismatch" else "unavailable"),
+                                        fc.get("reason", "操作前基线快照") if phase_name == "after" else "操作前基线快照",
+                                        answer,
+                                        json.dumps(shots, ensure_ascii=False),
+                                        utc_now_iso(),
+                                        json.dumps(
+                                            {
+                                                "switchOn": bool(snap.get("online", True)),
+                                                "bright": snap.get("level"),
+                                                "capturedAt": snap.get("updatedAt") or utc_now_iso(),
+                                                "restoreStatus": restore_info["restoreStatus"],
+                                            },
+                                            ensure_ascii=False,
+                                        ),
+                                        json.dumps(fc, ensure_ascii=False),
+                                    ),
+                                )
+
+                    if not execution_failed and restore_info.get("restoreStatus") == "failed":
+                        run_status = "failed"
+                        error_msg = f"restore_failed: {restore_info['restoreReason']}"
+                        failed += 1
+                    elif execution_failed:
+                        failed += 1
+                    else:
+                        completed += 1
 
                     elapsed_sec = round(time.perf_counter() - t0, 3)
                     finished_at = utc_now_iso()

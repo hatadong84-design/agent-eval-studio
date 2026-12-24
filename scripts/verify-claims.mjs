@@ -58,6 +58,47 @@ export function extractMdClaims(md) {
   return out;
 }
 
+export const ALL_CANONICAL_CLAIMS = [
+  'unique_cases',
+  'rule_acc',
+  'rule_kappa',
+  'llm_acc',
+  'llm_kappa',
+  'hybrid_acc',
+  'hybrid_kappa',
+  'token_reduction',
+  'latency_reduction',
+  'target_model',
+  'judge_model',
+];
+
+const SHOWCASE_REQUIRED_CLAIMS = [
+  'rule_acc',
+  'rule_kappa',
+  'llm_acc',
+  'llm_kappa',
+  'hybrid_acc',
+  'hybrid_kappa',
+  'token_reduction',
+  'latency_reduction',
+];
+
+export const REQUIRED_HTML_CLAIMS = {
+  'docs/benchmark-live.html': ALL_CANONICAL_CLAIMS,
+  'docs/index.html': SHOWCASE_REQUIRED_CLAIMS,
+  'docs/demo-studio.html': SHOWCASE_REQUIRED_CLAIMS,
+  'demo-studio.html': SHOWCASE_REQUIRED_CLAIMS,
+};
+
+export const REQUIRED_MD_CLAIMS = {
+  'README.md': ALL_CANONICAL_CLAIMS,
+  'README_CN.md': ALL_CANONICAL_CLAIMS,
+};
+
+export function checkMissingClaims(found, requiredKeys) {
+  return (requiredKeys || []).filter((k) => !(k in found));
+}
+
 function main() {
   const calPath = path.join(ROOT, 'docs/calibration-summary.json');
   if (!fs.existsSync(calPath)) {
@@ -76,7 +117,7 @@ function main() {
   }
 
   const errors = [];
-  const htmlTargets = ['docs/benchmark-live.html', 'docs/index.html', 'docs/demo-studio.html', 'demo-studio.html'];
+  const htmlTargets = Object.keys(REQUIRED_HTML_CLAIMS);
   for (const rel of htmlTargets) {
     const abs = path.join(ROOT, rel);
     if (!fs.existsSync(abs)) {
@@ -84,6 +125,9 @@ function main() {
       continue;
     }
     const found = extractHtmlClaims(fs.readFileSync(abs, 'utf8'));
+    for (const missingKey of checkMissingClaims(found, REQUIRED_HTML_CLAIMS[rel])) {
+      errors.push(`${rel}: missing required data-claim="${missingKey}"`);
+    }
     for (const [k, v] of Object.entries(found)) {
       if (k in expected && v !== expected[k]) {
         errors.push(`${rel} [data-claim="${k}"]: got "${v}", expected "${expected[k]}"`);
@@ -91,11 +135,17 @@ function main() {
     }
   }
 
-  const mdTargets = ['README.md', 'README_CN.md'];
+  const mdTargets = Object.keys(REQUIRED_MD_CLAIMS);
   for (const rel of mdTargets) {
     const abs = path.join(ROOT, rel);
-    if (!fs.existsSync(abs)) continue;
+    if (!fs.existsSync(abs)) {
+      errors.push(`${rel}: file missing`);
+      continue;
+    }
     const found = extractMdClaims(fs.readFileSync(abs, 'utf8'));
+    for (const missingKey of checkMissingClaims(found, REQUIRED_MD_CLAIMS[rel])) {
+      errors.push(`${rel}: missing required CLAIM:${missingKey}`);
+    }
     for (const [k, v] of Object.entries(found)) {
       if (k in expected && v !== expected[k]) {
         errors.push(`${rel} [CLAIM:${k}]: got "${v}", expected "${expected[k]}"`);
@@ -108,7 +158,7 @@ function main() {
     for (const e of errors) console.error(`  - ${e}`);
     process.exit(1);
   }
-  console.log(`CLAIM CHECK PASS (checked ${Object.keys(expected).length} canonical claims).`);
+  console.log(`CLAIM CHECK PASS (checked ${Object.keys(expected).length} canonical claims + required keys).`);
 }
 
 if (process.argv[1]?.endsWith('verify-claims.mjs')) {

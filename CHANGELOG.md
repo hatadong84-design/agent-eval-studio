@@ -2,6 +2,24 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.7.0] - 2026-12-24 (Milestone A · Credibility Hardening)
+
+### Fixed
+- **Fail-closed pre-write guard in `runner/core/executor.py` (P0)**: wrapped `read_target_state()` in `try/except`; when a write case's pre-write snapshot is unavailable (`None`, `ok: false`, or exception), the runner now **refuses to dispatch the write prompt**, marks the run failed (`before_state_unavailable`), and triggers fail-stop halting for subsequent write cases.
+- **Outer `finally` write restoration & `UnboundLocalError` fix (`runner/core/executor.py`)**: initialized `restore_info` / `fact_check` before `try`, set `write_dispatched` only when entering `send_prompt` on a valid write case, and guaranteed recovery executes even after timeouts/exceptions.
+- **Fail-closed unknown assertions (`runner/core/judge.py`)**: unknown assertion types now return `fail` instead of silently passing.
+
+### Added
+- **Derived calibration/probe/ablation release gates (`scripts/verify-calibration-gate.mjs`)**: recomputes `uniqueCases`, `truthCounts`, `holdoutCount`, `parseErrorCount` (three-way parity with `parseError` and `parseErrors[]`), `selfJudge`, `answerSetHash`, canonical model families (`zai-org` → `zhipu`), LF-normalized `datasetHash`, optional `judgeSystemPromptHash` consistency, plus `--kind probe|ablation` validation wired into CI and GitHub Pages workflows.
+- **Required claim key enforcement (`scripts/verify-claims.mjs`)**: rejects missing `data-claim` / `CLAIM:` markers across HTML and Markdown targets.
+- **Exact McNemar paired significance test & 3×2 ablation (`runner/core/calibration.py`, `runner/scripts/run_ablation_2x2.py`)**: added exact two-sided binomial p-value + continuity-corrected χ², transient-error retry (3 attempts), and `--same-judge-only` mode separating Prompt, Judge-model, and Route effects (live `Qwen + blind-v3.0` 36-call execution pending local run via `scripts/run-qwen-v3-ablation.ps1`).
+- **Telemetry & LF consistency**: `run_golden_calibration.py` and `run_judge_probe.py` now record `responseModel`, structured `usage` (`prompt_tokens` / `completion_tokens`), and `judgeSystemPromptHash` with LF JSON output (`newline="\n"`).
+- **Generic `required_fields` & `must_include_any` assertions** with offline counterfactual overlay regression (`datasets/assertions-overlay-v070.json`, Q26 caught with 0 regressions on the other 35 frozen answers; primary 36-case `datasetHash` untouched).
+- **Container security hardening (`Dockerfile`, `docker-compose.yml`, `runner/requirements-runtime.txt`)**: non-root `appuser`, removed `pytest` from runtime image, added `HEALTHCHECK` (`GET /`), bound ports to `127.0.0.1` by default, and enabled `no-new-privileges:true`.
+- **Documentation parity (`ARCHITECTURE.md`, `README.md`, `README_CN.md`)**: clarified `24 live dev + 12 fault (8 dev / 4 holdout)` split, discrete 3-class vs 1–5 scoring rationale, derived gates, `has_hedged_fabrication_risk()` fallback, and irreversible production write strategies.
+
+> Note: Milestone A delivers code, tests, and offline gates. Live `Qwen + blind-v3.0` ablation has **not** been executed yet (`docs/calibration-summary.json` remains unchanged).
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

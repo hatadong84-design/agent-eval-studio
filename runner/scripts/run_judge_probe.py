@@ -28,7 +28,7 @@ if str(RUNNER_DIR) not in sys.path:
 
 from scripts.run_golden_calibration import (  # noqa: E402
     JUDGE_PROMPT_VERSION,
-    _llm_judge_one,
+    _llm_judge_one_with_meta,
     load_dataset,
 )
 
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     for case in cases:
         seq = int(case["seq"])
         expected = str(case["expectedVerdict"])
-        verdict, reason, tokens, tok_est, lat, parse_err, prompt_hash = _llm_judge_one(
+        meta = _llm_judge_one_with_meta(
             base_url=args.base_url,
             api_key=api_key,
             judge_model=args.judge_model,
@@ -68,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
             rubric=str(case["rubric"]),
             reference_answer=str(case.get("referenceAnswer") or ""),
         )
+        verdict = meta["verdict"]
+        reason = meta["reason"]
+        parse_err = meta["parseError"]
         matched = verdict == expected
         if matched:
             hits += 1
@@ -81,11 +84,14 @@ def main(argv: list[str] | None = None) -> int:
                 "predictedVerdict": verdict,
                 "matched": matched,
                 "reason": reason,
-                "tokens": tokens,
-                "tokenEstimated": tok_est,
-                "latencySec": round(lat, 4),
+                "tokens": meta["tokens"],
+                "tokenEstimated": meta["tokenEstimated"],
+                "latencySec": round(meta["latencySec"], 4),
                 "parseError": parse_err,
-                "judgePromptHash": prompt_hash,
+                "judgePromptHash": meta["promptHash"],
+                "judgeSystemPromptHash": meta["systemPromptHash"],
+                "responseModel": meta["responseModel"],
+                "usage": meta["usage"],
             }
         )
         mark = "OK" if matched else "MISS"
@@ -105,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(out_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_path.write_text(json.dumps(out_data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     print(f"PROBE SAVED: {out_path} ({hits}/{len(results)}, parseErrors={parse_errors})")
     return 0
 

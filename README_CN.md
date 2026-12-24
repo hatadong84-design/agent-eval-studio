@@ -18,7 +18,7 @@
 
 ### 实测数据：跨家族盲评 Smoke Calibration（Real API · 36 题双轨集）
 
-基于 `datasets/agent-eval-calibration-36.jsonl`（`24` 道 live + `12` 道 near-miss `fault_injection` 负样本，`8 dev / 4 holdout`，`datasetHash: e7fd1083ef818337`，`judgePromptVersion: blind-v3.0`，`answerSetHash: fe23336cf841a631`，`parseErrors: 0`）。
+基于 `datasets/agent-eval-calibration-36.jsonl`（`24` 道 `live_generation` 全为 `dev`；`12` 道 near-miss `fault_injection` 负样本切分为 `8 dev / 4 holdout`——仅负样本含 holdout，泛化校验另见独立 out-of-sample 探针集；`datasetHash: e7fd1083ef818337`，`judgePromptVersion: blind-v3.0`，`answerSetHash: fe23336cf841a631`，`parseErrors: 0`）。
 - **被测模型**：`<!-- CLAIM:target_model -->deepseek-ai/DeepSeek-V4.1-Flash<!-- /CLAIM:target_model -->`（`family: deepseek`，显式声明）
 - **裁判模型**：`<!-- CLAIM:judge_model -->zai-org/GLM-5.3-Flash<!-- /CLAIM:judge_model -->`（`family: zai-org`，显式声明，`crossFamily: true`，`selfJudge: false`）
 - **样本规模**：`<!-- CLAIM:unique_cases -->36<!-- /CLAIM:unique_cases -->` 题（`18 pass` / `12 fail` / `6 unsupported`）
@@ -222,7 +222,8 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.3.1` — 免安装 `demo-studio.html` 交互台、`start.bat`/`start.sh` 启动器、`runner eval` 浏览器适配器护栏。
 - [x] `v0.4.0` — 初版校准流水线、`docs/production-report-demo.html`、`ARCHITECTURE.md`、4 屏展示页。
 - [x] `v0.5.0` — 移除金标泄漏、36 题跨家族盲评 Smoke Calibration（通过 `verify-calibration-gate.mjs` 原子发布 `docs/calibration-summary.json`）、`try/finally` 写恢复校验、Dify/Open WebUI SSE mapper 端到端单测、`verify-claims.mjs`、修复 `10000.0%` 汇率 Bug、`requirements-mock.txt`。
-- [ ] `v0.6.0` — 明确 `unsupported` 拒答准则与解耦 Hybrid 路由，补充更多社区 Web Agent 适配器。
+- [x] `v0.6.0` — `blind-v3.0` 互斥盲评准则、加固 Hybrid 路由、10 题独立探针与冻结答案 2×2 消融。
+- [ ] `v0.7.0` — 可信度封版（全量派生门禁 + `verify-claims` 必备键 + LF 哈希、`executor` 超时写恢复修复、`judge` fail-closed + 通用 `required_fields` 离线反事实回归、McNemar 精确检验与 3×2 同裁判消融脚本、Docker 非 root 加固）。
 
 ---
 

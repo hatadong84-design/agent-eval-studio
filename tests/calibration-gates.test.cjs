@@ -14,29 +14,47 @@ test('verify-calibration-gate 拒绝 mock/自评/heuristic/少负样本/parseErr
     selfJudge: false,
     familySource: 'explicit',
     crossFamily: true,
+    judgePromptVersion: 'blind-v3.0',
     targetFamily: 'deepseek',
     judgeFamily: 'qwen',
     datasetHash: 'abc123',
     uniqueCases: 36,
     holdoutCount: 4,
+    parseErrors: [],
     parseErrorCount: 0,
     truthCounts: { pass: 18, unsupported: 6, fail: 12 },
     models: [
       {
         model: 'deepseek-ai/DeepSeek-V4.1-Flash',
         results: [
-          ...Array.from({ length: 24 }, (_, i) => ({
+          ...Array.from({ length: 18 }, (_, i) => ({
             seq: i + 1,
             source: 'live_generation',
+            split: 'dev',
+            expectedVerdict: 'pass',
+            parseError: false,
             answer: 'ok',
-            judgePromptHash: 'h1',
+            judgePromptHash: `0123456789ab${String(i).padStart(4, '0')}`,
             routeReason: 'rule_fast_pass',
+          })),
+          ...Array.from({ length: 6 }, (_, i) => ({
+            seq: i + 19,
+            source: 'live_generation',
+            split: 'dev',
+            expectedVerdict: 'unsupported',
+            parseError: false,
+            answer: 'unsupported',
+            judgePromptHash: `1123456789ab${String(i).padStart(4, '0')}`,
+            routeReason: 'rule_unsupported_fast',
           })),
           ...Array.from({ length: 12 }, (_, i) => ({
             seq: i + 25,
             source: 'fault_injection',
+            split: i < 8 ? 'dev' : 'holdout',
+            expectedVerdict: 'fail',
+            parseError: false,
             answer: 'bad',
-            judgePromptHash: 'h2',
+            judgePromptHash: `fedcba987654${String(i).padStart(4, '0')}`,
             routeReason: 'rule_fail_escalate',
           })),
         ],
@@ -227,16 +245,32 @@ test('verify-calibration-gate 派生校验家族别名、防伪造跨家族与 a
   assert.equal(normalizeFamily('deepseek'), 'deepseek');
 
   const results = [
-    ...Array.from({ length: 24 }, (_, i) => ({
+    ...Array.from({ length: 18 }, (_, i) => ({
       seq: i + 1,
       source: 'live_generation',
+      split: 'dev',
+      expectedVerdict: 'pass',
+      parseError: false,
       answer: `ok-${i + 1}`,
       judgePromptHash: `0123456789ab${String(i).padStart(4, '0')}`,
       routeReason: 'rule_fast_pass',
     })),
+    ...Array.from({ length: 6 }, (_, i) => ({
+      seq: i + 19,
+      source: 'live_generation',
+      split: 'dev',
+      expectedVerdict: 'unsupported',
+      parseError: false,
+      answer: `unsup-${i + 1}`,
+      judgePromptHash: `1123456789ab${String(i).padStart(4, '0')}`,
+      routeReason: 'rule_unsupported_fast',
+    })),
     ...Array.from({ length: 12 }, (_, i) => ({
       seq: i + 25,
       source: 'fault_injection',
+      split: i < 8 ? 'dev' : 'holdout',
+      expectedVerdict: 'fail',
+      parseError: false,
       answer: `bad-${i + 1}`,
       judgePromptHash: `fedcba987654${String(i).padStart(4, '0')}`,
       routeReason: 'rule_fail_escalate',
@@ -250,6 +284,7 @@ test('verify-calibration-gate 派生校验家族别名、防伪造跨家族与 a
     selfJudge: false,
     familySource: 'explicit',
     crossFamily: true,
+    judgePromptVersion: 'blind-v3.0',
     targetFamily: 'deepseek',
     judgeFamily: 'zai-org',
     judgeModel: 'zai-org/GLM-5.3-Flash',
@@ -257,6 +292,7 @@ test('verify-calibration-gate 派生校验家族别名、防伪造跨家族与 a
     answerSetHash: validHash,
     uniqueCases: 36,
     holdoutCount: 4,
+    parseErrors: [],
     parseErrorCount: 0,
     truthCounts: { pass: 18, unsupported: 6, fail: 12 },
     models: [{ model: 'deepseek-ai/DeepSeek-V4.1-Flash', answerSetHash: validHash, results }],
@@ -281,4 +317,143 @@ test('verify-calibration-gate 派生校验家族别名、防伪造跨家族与 a
   const tampered = makeBase();
   tampered.answerSetHash = '0000000000000000';
   assert.ok(validateCalibrationCandidate(tampered).some((e) => e.includes('answerSetHash')));
+});
+
+test('verify-calibration-gate 派生重算汇总字段、parseError 三方一致、单模型与 judgeSystemPromptHash', async () => {
+  const { validateCalibrationCandidate, computeAnswerSetHash, computeLfSha256Short } = await import('../scripts/verify-calibration-gate.mjs');
+  assert.equal(computeLfSha256Short(Buffer.from('a\r\nb\r\n')), computeLfSha256Short(Buffer.from('a\nb\n')));
+
+  const makeRows = () => [
+    ...Array.from({ length: 18 }, (_, i) => ({
+      seq: i + 1,
+      source: 'live_generation',
+      split: 'dev',
+      expectedVerdict: 'pass',
+      parseError: false,
+      answer: `p-${i + 1}`,
+      judgePromptHash: `0123456789ab${String(i).padStart(4, '0')}`,
+      judgeSystemPromptHash: 'aaaaaaaaaaaaaaaa',
+      routeReason: 'rule_fast_pass',
+    })),
+    ...Array.from({ length: 6 }, (_, i) => ({
+      seq: i + 19,
+      source: 'live_generation',
+      split: 'dev',
+      expectedVerdict: 'unsupported',
+      parseError: false,
+      answer: `u-${i + 1}`,
+      judgePromptHash: `1123456789ab${String(i).padStart(4, '0')}`,
+      judgeSystemPromptHash: 'aaaaaaaaaaaaaaaa',
+      routeReason: 'rule_unsupported_fast',
+    })),
+    ...Array.from({ length: 12 }, (_, i) => ({
+      seq: i + 25,
+      source: 'fault_injection',
+      split: i < 8 ? 'dev' : 'holdout',
+      expectedVerdict: 'fail',
+      parseError: false,
+      answer: `f-${i + 1}`,
+      judgePromptHash: `fedcba987654${String(i).padStart(4, '0')}`,
+      judgeSystemPromptHash: 'aaaaaaaaaaaaaaaa',
+      routeReason: 'rule_fail_escalate',
+    })),
+  ];
+
+  const makeStrictValid = () => {
+    const results = makeRows();
+    const validHash = computeAnswerSetHash(results);
+    return {
+      mode: 'live',
+      metricsSuppressed: false,
+      blind: true,
+      selfJudge: false,
+      familySource: 'explicit',
+      crossFamily: true,
+      judgePromptVersion: 'blind-v3.0',
+      targetFamily: 'deepseek',
+      judgeFamily: 'zai-org',
+      judgeModel: 'zai-org/GLM-5.3-Flash',
+      datasetHash: 'abc123',
+      answerSetHash: validHash,
+      uniqueCases: 36,
+      holdoutCount: 4,
+      parseErrors: [],
+      parseErrorCount: 0,
+      truthCounts: { pass: 18, unsupported: 6, fail: 12 },
+      models: [{ model: 'deepseek-ai/DeepSeek-V4.1-Flash', answerSetHash: validHash, results }],
+    };
+  };
+
+  assert.deepEqual(validateCalibrationCandidate(makeStrictValid(), { expectedDatasetHash: 'abc123' }), []);
+
+  // Tampered uniqueCases / truthCounts / holdoutCount must FAIL
+  const badUnique = makeStrictValid();
+  badUnique.uniqueCases = 40;
+  assert.ok(validateCalibrationCandidate(badUnique).some((e) => e.includes('uniqueCases')));
+
+  const badTruth = makeStrictValid();
+  badTruth.truthCounts = { pass: 19, unsupported: 6, fail: 12 };
+  assert.ok(validateCalibrationCandidate(badTruth).some((e) => e.includes('truthCounts')));
+
+  const badHoldout = makeStrictValid();
+  badHoldout.holdoutCount = 8;
+  assert.ok(validateCalibrationCandidate(badHoldout).some((e) => e.includes('holdoutCount')));
+
+  // parseError / parseErrorCount / parseErrors three-way consistency
+  const badParse = makeStrictValid();
+  badParse.models[0].results[0].parseError = true;
+  assert.ok(validateCalibrationCandidate(badParse).some((e) => e.includes('parseError')));
+
+  const badParseArr = makeStrictValid();
+  badParseArr.parseErrors = [{ seq: 1 }];
+  assert.ok(validateCalibrationCandidate(badParseArr).some((e) => e.includes('parseErrors')));
+
+  // Derived selfJudge check (model matches judgeModel even if flag says false)
+  const badSelf = makeStrictValid();
+  badSelf.judgeModel = 'deepseek-ai/DeepSeek-V4.1-Flash';
+  badSelf.judgeFamily = 'qwen';
+  assert.ok(validateCalibrationCandidate(badSelf).some((e) => e.includes('selfJudge')));
+
+  // Multi-model rejected unless allowMultiModel=true
+  const multi = makeStrictValid();
+  multi.models.push({ ...multi.models[0], model: 'deepseek-ai/DeepSeek-V3' });
+  assert.ok(validateCalibrationCandidate(multi).some((e) => e.includes('primary model')));
+
+  // judgeSystemPromptHash drift across cases must FAIL
+  const badSysHash = makeStrictValid();
+  badSysHash.models[0].results[3].judgeSystemPromptHash = 'bbbbbbbbbbbbbbbb';
+  assert.ok(validateCalibrationCandidate(badSysHash).some((e) => e.includes('judgeSystemPromptHash')));
+});
+
+test('verify-claims 检查必备声明键防误删', async () => {
+  const { checkMissingClaims, REQUIRED_HTML_CLAIMS, REQUIRED_MD_CLAIMS } = await import('../scripts/verify-claims.mjs');
+  assert.ok(Array.isArray(REQUIRED_HTML_CLAIMS['docs/benchmark-live.html']));
+  assert.ok(Array.isArray(REQUIRED_MD_CLAIMS['README_CN.md']));
+  const missing = checkMissingClaims({ unique_cases: '36' }, ['unique_cases', 'hybrid_acc', 'llm_acc']);
+  assert.deepEqual(missing, ['hybrid_acc', 'llm_acc']);
+});
+
+test('verify-calibration-gate 校验 probe 与 ablation JSON 结构及密钥泄漏', async () => {
+  const { validateProbeArtifact, validateAblationArtifact } = await import('../scripts/verify-calibration-gate.mjs');
+  const probe = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'docs/judge-probe-v3.json'), 'utf8'));
+  const probeRaw = fs.readFileSync(path.join(process.cwd(), 'docs/judge-probe-v3.json'), 'utf8');
+  assert.deepEqual(validateProbeArtifact(probe, { rawText: probeRaw }), []);
+
+  const badProbe = { ...probe, hits: 999 };
+  assert.ok(validateProbeArtifact(badProbe, { rawText: JSON.stringify(badProbe) }).some((e) => e.includes('hits')));
+
+  const leakProbe = { ...probe };
+  const fakeKey = ['sk', 'proj', 'a'.repeat(32)].join('-');
+  assert.ok(
+    validateProbeArtifact(leakProbe, { rawText: `${probeRaw} ${fakeKey}` }).some((e) =>
+      e.includes('secret'),
+    ),
+  );
+
+  const ablation = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'docs/calibration-ablation-v2x2.json'), 'utf8'));
+  const ablationRaw = fs.readFileSync(path.join(process.cwd(), 'docs/calibration-ablation-v2x2.json'), 'utf8');
+  assert.deepEqual(validateAblationArtifact(ablation, { rawText: ablationRaw }), []);
+
+  const badAblation = { ...ablation, ablation2x2: {} };
+  assert.ok(validateAblationArtifact(badAblation, { rawText: JSON.stringify(badAblation) }).some((e) => e.includes('ablation')));
 });

@@ -30,8 +30,12 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Verify structured claims consistency
-        run: node scripts/verify-claims.mjs
+      - name: Verify published calibration gate & structured claims consistency
+        run: |
+          node scripts/verify-calibration-gate.mjs --candidate docs/calibration-summary.json --dry-run
+          node scripts/verify-calibration-gate.mjs --kind probe --candidate docs/judge-probe-v3.json --dry-run
+          node scripts/verify-calibration-gate.mjs --kind ablation --candidate docs/calibration-ablation-v2x2.json --dry-run
+          node scripts/verify-claims.mjs
 
       - uses: actions/configure-pages@v5
 

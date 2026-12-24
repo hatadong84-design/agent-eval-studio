@@ -31,6 +31,8 @@ jobs:
       - name: Verify published calibration integrity & structured claims
         run: |
           node scripts/verify-calibration-gate.mjs --candidate docs/calibration-summary.json --dry-run
+          node scripts/verify-calibration-gate.mjs --kind probe --candidate docs/judge-probe-v3.json --dry-run
+          node scripts/verify-calibration-gate.mjs --kind ablation --candidate docs/calibration-ablation-v2x2.json --dry-run
           node scripts/verify-claims.mjs
 
       - name: Verify generated public artifacts are fresh
@@ -63,7 +65,7 @@ jobs:
         run: pip install -r runner/requirements.txt
 
       - name: Run pytest
-        run: pytest runner/tests/test_runner_core.py -v
+        run: python -m pytest runner/tests -v
 
   cli-smoke-test:
     name: Zero-DB CLI Smoke Test

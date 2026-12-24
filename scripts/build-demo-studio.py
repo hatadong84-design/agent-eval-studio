@@ -21,6 +21,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_HTML_BYTES = 1_572_864  # 1.5 MB
+TEST_COUNT_NODE = 95
+TEST_COUNT_PYTHON = 42
+TEST_COUNT_TOTAL = TEST_COUNT_NODE + TEST_COUNT_PYTHON
 PNG_DATA_URL_RE = re.compile(r"^data:image/png;base64,[A-Za-z0-9+/=]+$")
 
 
@@ -1135,7 +1138,7 @@ try {{
           <span>·</span>
           <span><strong>Python 双通道 Runner</strong></span>
           <span>·</span>
-          <span><strong>122 条自动化测试</strong>（Node 91 + Python 31）</span>
+          <span><strong>{TEST_COUNT_TOTAL} 条自动化测试</strong>（Node {TEST_COUNT_NODE} + Python {TEST_COUNT_PYTHON}）</span>
         </div>
         <a href="__ARCH_HREF__" data-i18n="arch_link">阅读 ARCHITECTURE.md ↗</a>
       </div>
@@ -1366,7 +1369,7 @@ const I18N = {{
     ev_open: '查看 36 题盲评校准报告 ↗',
     ev_lat_chip: '耗时 <span class="pm-hi">-{lat_red}%</span>',
     ev_note: {json.dumps(ev_note_zh, ensure_ascii=False)},
-    scale_line: '<span><strong>React 19 控制台</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Python 双通道 Runner</strong></span><span>·</span><span><strong>122 条自动化测试</strong>（Node 91 + Python 31）</span>',
+    scale_line: '<span><strong>React 19 控制台</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Python 双通道 Runner</strong></span><span>·</span><span><strong>{TEST_COUNT_TOTAL} 条自动化测试</strong>（Node {TEST_COUNT_NODE} + Python {TEST_COUNT_PYTHON}）</span>',
     arch_link: '阅读 ARCHITECTURE.md ↗',
     qs_h2: '三种启动方式，任选其一', qs_p: '不需要按顺序全部执行，按你的目标直接复制对应卡片里的命令即可。',
     qsa_p: '选 A · 推荐先跑', qsa_t: '零 DB / 零 Key 秒看报告', qsa_d: '只要有 Python，跑完打印汇总并自动在浏览器打开 HTML 报告。',
@@ -1400,7 +1403,7 @@ const I18N = {{
     ev_open: 'Open 36-case blind report ↗',
     ev_lat_chip: 'Latency <span class="pm-hi">-{lat_red}%</span>',
     ev_note: {json.dumps(ev_note_en, ensure_ascii=False)},
-    scale_line: '<span><strong>React 19 Console</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Dual-Channel Python Runner</strong></span><span>·</span><span><strong>122 Tests</strong> (Node 91 + Python 31)</span>',
+    scale_line: '<span><strong>React 19 Console</strong></span><span>·</span><span><strong>NestJS + PostgreSQL</strong></span><span>·</span><span><strong>Dual-Channel Python Runner</strong></span><span>·</span><span><strong>{TEST_COUNT_TOTAL} Tests</strong> (Node {TEST_COUNT_NODE} + Python {TEST_COUNT_PYTHON})</span>',
     arch_link: 'Read ARCHITECTURE.md ↗',
     qs_h2: 'Pick ONE way to start', qs_p: 'No need to run all three—copy the card that matches your goal.',
     qsa_p: 'Option A · Best First', qsa_t: 'Zero DB / Zero Key Preview', qsa_d: 'Python only. Prints a clean summary and opens the HTML report.',

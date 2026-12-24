@@ -279,6 +279,51 @@ def compute_strategy_metrics(
     }
 
 
+def compute_mcnemar_test(
+    truth_list: list[str],
+    preds_a: list[str],
+    preds_b: list[str],
+) -> dict[str, Any]:
+    """Exact two-sided McNemar test (with continuity-corrected chi2) comparing two judges on paired cases."""
+    both_correct = 0
+    a_only = 0
+    b_only = 0
+    both_wrong = 0
+    for truth, pa, pb in zip(truth_list, preds_a, preds_b):
+        ca = str(pa) == str(truth)
+        cb = str(pb) == str(truth)
+        if ca and cb:
+            both_correct += 1
+        elif ca and not cb:
+            a_only += 1
+        elif not ca and cb:
+            b_only += 1
+        else:
+            both_wrong += 1
+
+    n_disc = a_only + b_only
+    if n_disc == 0:
+        p_exact = 1.0
+        chi2_cc = 0.0
+    else:
+        tail = min(a_only, b_only)
+        p_one = sum(math.comb(n_disc, i) for i in range(tail + 1)) * (0.5 ** n_disc)
+        p_exact = min(1.0, 2.0 * p_one)
+        diff = abs(a_only - b_only)
+        chi2_cc = ((diff - 1.0) ** 2 / n_disc) if diff > 1.0 else 0.0
+
+    return {
+        "both_correct": both_correct,
+        "a_only_correct": a_only,
+        "b_only_correct": b_only,
+        "both_wrong": both_wrong,
+        "discordant": n_disc,
+        "chi2_cc": round(chi2_cc, 4),
+        "p_value_exact": round(p_exact, 6),
+        "significant_at_0_05": bool(p_exact < 0.05),
+    }
+
+
 def compare_judge_strategies(
     *,
     truth_list: list[str],
@@ -332,8 +377,14 @@ def compare_judge_strategies(
         if llm_lat > 0
         else 0.0
     )
+    paired_sig = {
+        "rule_vs_hybrid": compute_mcnemar_test(truth_list, rule_preds, hybrid_preds),
+        "rule_vs_llm": compute_mcnemar_test(truth_list, rule_preds, llm_preds),
+        "hybrid_vs_llm": compute_mcnemar_test(truth_list, hybrid_preds, llm_preds),
+    }
     return {
         "strategies": strategies,
         "tokenReductionPct": token_reduction_pct,
         "latencyReductionPct": latency_reduction_pct,
+        "pairedSignificance": paired_sig,
     }

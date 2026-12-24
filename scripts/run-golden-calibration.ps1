@@ -6,8 +6,8 @@
 $ErrorActionPreference = "Stop"
 
 Write-Host ""
-Write-Host "=== Agent Eval Studio v0.6.0 · 36 题双轨跨家族盲评校准（blind-v3.0） ===" -ForegroundColor Cyan
-Write-Host "  1) 硅基流动 SiliconFlow (推荐：被测 DeepSeek-V4.1-Flash · 裁判 Qwen/Qwen2.5-72B-Instruct)"
+Write-Host "=== Agent Eval Studio v0.7.0 · 36 题双轨跨家族盲评校准（blind-v3.0） ===" -ForegroundColor Cyan
+Write-Host "  1) 硅基流动 SiliconFlow (推荐：被测 DeepSeek-V4.1-Flash · 裁判 zai-org/GLM-5.3-Flash)"
 Write-Host "  2) 阿里云百炼 DashScope (被测 qwen-plus · 请手动填写不同家族裁判)"
 Write-Host "  3) 自定义 OpenAI-compatible Endpoint (请显式提供跨家族模型)"
 $choice = Read-Host "选择服务商 (1-3，默认 1)"
@@ -18,8 +18,8 @@ switch ($choice.Trim()) {
         $baseUrl = "https://api.siliconflow.cn/v1"
         $defaultModels = "deepseek-ai/DeepSeek-V4.1-Flash"
         $defaultTargetFamily = "deepseek"
-        $defaultJudge = "Qwen/Qwen2.5-72B-Instruct"
-        $defaultJudgeFamily = "qwen"
+        $defaultJudge = "zai-org/GLM-5.3-Flash"
+        $defaultJudgeFamily = "zhipu"
     }
     "2" {
         $baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"

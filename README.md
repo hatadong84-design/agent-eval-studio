@@ -18,7 +18,7 @@
 
 ### Measured Cross-Family Blind Smoke Calibration (Real API · 36-Case Dual-Track Set)
 
-Measured on `datasets/agent-eval-calibration-36.jsonl` (`24` live + `12` near-miss `fault_injection` negatives, `8 dev / 4 holdout`, `datasetHash: e7fd1083ef818337`, `judgePromptVersion: blind-v3.0`, `answerSetHash: fe23336cf841a631`, `parseErrors: 0`).
+Measured on `datasets/agent-eval-calibration-36.jsonl` (`24` `live_generation` cases — all `dev`; `12` near-miss `fault_injection` negatives split `8 dev / 4 holdout` — holdout applies to negatives only, with generalization checked separately via the out-of-sample probe; `datasetHash: e7fd1083ef818337`, `judgePromptVersion: blind-v3.0`, `answerSetHash: fe23336cf841a631`, `parseErrors: 0`).
 - **Target Model**: `<!-- CLAIM:target_model -->deepseek-ai/DeepSeek-V4.1-Flash<!-- /CLAIM:target_model -->` (`family: deepseek`, explicit)
 - **Judge Model**: `<!-- CLAIM:judge_model -->zai-org/GLM-5.3-Flash<!-- /CLAIM:judge_model -->` (`family: zai-org`, explicit, `crossFamily: true`, `selfJudge: false`)
 - **Cases**: `<!-- CLAIM:unique_cases -->36<!-- /CLAIM:unique_cases -->` (`18 pass` / `12 fail` / `6 unsupported`)
@@ -222,7 +222,8 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.3.1` — Zero-install `demo-studio.html` interactive console, `start.bat`/`start.sh` launchers, browser adapter guard in `runner eval`.
 - [x] `v0.4.0` — Initial calibration pipeline, `docs/production-report-demo.html`, `ARCHITECTURE.md`, 4-screen showcase.
 - [x] `v0.5.0` — Removed label leakage, cross-family blind 36-case Smoke Calibration (`docs/calibration-summary.json` published atomically via `verify-calibration-gate.mjs`), verified `try/finally` write-restore, real Dify/Open WebUI SSE mapper fixtures, `verify-claims.mjs`, fixed `10000.0%` rate bug, `requirements-mock.txt`.
-- [ ] `v0.6.0` — Explicit `unsupported` refusal rubric + decoupled Hybrid routing, community Web Agent adapters.
+- [x] `v0.6.0` — Mutually-exclusive `blind-v3.0` judge prompt, hardened Hybrid routing, 10-case out-of-sample probe, and frozen-answer 2×2 ablation.
+- [ ] `v0.7.0` — Credibility release (derived calibration gate + required claim keys + LF-normalized hashing, `executor` timeout write-restore fix, `judge` fail-closed + generic `required_fields` counterfactual regression, exact McNemar test & 3×2 same-judge ablation script, non-root Docker hardening).
 
 ---
 
