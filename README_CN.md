@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.7.2-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [在线交互体验台](https://hatadong84-design.github.io/agent-eval-studio/) · [架构与权衡](./ARCHITECTURE.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
@@ -228,6 +228,7 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.7.0` — 可信度封版（全量派生门禁 + `probe`/`ablation` 门禁 + `verify-claims` 必备键 + LF 哈希、`executor` 写前快照 fail-closed 与超时恢复修复、`judge` fail-closed + 通用 `required_fields` 离线反事实回归、McNemar 精确检验与实跑 `Qwen+blind-v3.0` 3×2 同裁判消融、Docker 非 root 加固）。
 - [x] `v0.7.1` — 面试高命中能力包（`pass@k/pass^k` 与 10 题可靠性诊断套件、8 题 3 轮轨迹执行器与 5 类步骤级断言、30 题偏见/过度拒答探针与中英文免责编造守卫、零依赖 HTTP+SQLite 外部靶场与 `GenericWebAdapter` `state_hooks`、可选 DuckDB/Parquet 分析 SQL、实验性 OTel GenAI 导出）；三套真实 API 诊断实验已全部执行并公开于 [`docs/v071-diagnostic-report.md`](./docs/v071-diagnostic-report.md)、[`docs/judge-probe-v4-30.json`](./docs/judge-probe-v4-30.json)、[`docs/reliability-passk-v071.json`](./docs/reliability-passk-v071.json) 与 [`docs/multiturn-eval-v071.json`](./docs/multiturn-eval-v071.json)。
 - [x] `v0.7.2` — 阶段一终局封版：双通道定位与全仓版本一致性门禁（`package.json`/README/`CHANGELOG`/`verify-claims`）、公开可核验诊断 JSON 与 7 条 CI/Pages 门禁、`.jsonl` 卫生扫描、Hybrid 裁判 `parseError` 安全回退，以及 `runner/run.py` 统一 CLI 子命令收口（`calibrate` / `ablation` / `probe` / `reliability` / `multiturn` / `export-analytics`）。
+- [x] `v0.8.0` — 可安装 `pyproject.toml`（`agent-eval` CLI，editable 与 wheel 实测通过）、HTML 展示页去重（`docs/index.html` 单源 + `<2KB` 保留参数跳转页）、用轮次级 `tool_not_called` 回放量化更严格两段确认策略在同批真实冻结轨迹上的差异（`6/8 → 5/8`，零模型 / 裁判重跑，第 8 条 CI/Pages 门禁）、DuckDB Parquet 4-SQL 实跑核验、`executor.py` / `GenericWebAdapter` 非阻塞幂等 SSE、`storage_state` 强校验与慢流式轮询防截断加固，以及本机 **NextChat `v2.16.1`** 真第三方只读实机采证（[`docs/web-third-party-nextchat-v080.json`](./docs/web-third-party-nextchat-v080.json)：`10/10 completed`、`10/10 rule-matched`、`0` SSE 错误，第 9 条 `--kind web` 门禁）。
 
 ---
 

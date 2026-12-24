@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.7.2-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Interactive Studio](https://hatadong84-design.github.io/agent-eval-studio/) · [Architecture](./ARCHITECTURE.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
@@ -228,6 +228,7 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.7.0` — Credibility release (derived calibration/probe/ablation gates + required claim keys + LF-normalized hashing, fail-closed pre-write guard & timeout restore fix, fail-closed `judge` + generic `required_fields` counterfactual regression, exact McNemar test & executed `Qwen+blind-v3.0` 3×2 same-judge ablation, non-root Docker hardening).
 - [x] `v0.7.1` — High-impact capability pack (`pass@k/pass^k` & 10-case reliability diagnostics, 8-case 3-turn trajectory runner + 5 step-level assertions, 30-case bias/over-refusal probe + ZH/EN hedged-fabrication guard, zero-dep HTTP+SQLite external target + `GenericWebAdapter` `state_hooks`, optional DuckDB/Parquet analytics SQL, experimental OTel GenAI mapping); live diagnostic runs executed and published in [`docs/v071-diagnostic-report.md`](./docs/v071-diagnostic-report.md), [`docs/judge-probe-v4-30.json`](./docs/judge-probe-v4-30.json), [`docs/reliability-passk-v071.json`](./docs/reliability-passk-v071.json), and [`docs/multiturn-eval-v071.json`](./docs/multiturn-eval-v071.json).
 - [x] `v0.7.2` — Stage 1 final hardening: dual-channel positioning & version parity (`package.json`/README/`CHANGELOG`/`verify-claims`), public auditable diagnostic JSONs + 7-gate CI/Pages enforcement, `.jsonl` hygiene scanning, hybrid `parseError` fallback, and unified `runner/run.py` CLI subcommands (`calibrate`, `ablation`, `probe`, `reliability`, `multiturn`, `export-analytics`).
+- [x] `v0.8.0` — Installable `pyproject.toml` (`agent-eval` CLI, verified editable & wheel), HTML showcase deduplication (`docs/index.html` + `<2KB` query/hash-preserving redirect stubs), turn-scoped `tool_not_called` counterfactual two-step confirmation replay (`6/8 → 5/8`, zero model/judge reruns, 8th CI/Pages gate), DuckDB Parquet 4-SQL verification, `executor.py` / `GenericWebAdapter` non-blocking idempotent SSE, `storage_state`, and slow-stream polling hardening, plus real local **NextChat `v2.16.1`** read-only capture ([`docs/web-third-party-nextchat-v080.json`](./docs/web-third-party-nextchat-v080.json): `10/10 completed`, `10/10 rule-matched`, `0` SSE errors, 9th CI/Pages gate `--kind web`).
 
 ---
 

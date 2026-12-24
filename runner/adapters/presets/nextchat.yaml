@@ -1,0 +1,21 @@
+# Agent Eval Studio — NextChat v2.16.1 Selector Profile (local read-only Web capture)
+# Verified against real NextChat v2.16.1 DOM on 2026-12-24 (no hashed CSS-module names used).
+login:
+  ready_selector: "#chat-input"
+controls:
+  model_selector: ""
+  model_option_selector: ""
+  effort_selector: ""
+  effort_option_selector: ""
+  new_chat_selector: 'button:has-text("New Chat")'
+chat:
+  input_selector: "#chat-input"
+  send_selector: 'button:has-text("Send")'
+  assistant_message_selector: '[class*="chat-message"]:not([class*="chat-message-user"]) .markdown-body'
+  stop_selector: 'button:has-text("Stop")'
+  done_selector: ""
+  idle_wait_ms: 2500
+sse:
+  url_pattern: "/api/openai/v1/chat/completions"
+  event_type_field: "type"
+  delta_field: "delta"

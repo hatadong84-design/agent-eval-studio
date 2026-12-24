@@ -1,6 +1,6 @@
 {
   "name": "agent-eval-studio",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "Black-box Web AI Agent Evaluation & Multi-Model Benchmarking Studio",
   "license": "MIT",
   "scripts": {

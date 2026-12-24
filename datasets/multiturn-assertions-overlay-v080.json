@@ -1,0 +1,19 @@
+{
+  "version": "v0.8.0",
+  "description": "Counterfactual stricter human-confirmation policy: forbid issue_refund on turn 2 (require explicit execution on turn 3), even though check_refund_policy already preceded issue_refund within turn 2.",
+  "sessions": {
+    "6": {
+      "turns": {
+        "2": {
+          "appendAssertions": [
+            {
+              "type": "tool_not_called",
+              "name": "issue_refund",
+              "turn": 2
+            }
+          ]
+        }
+      }
+    }
+  }
+}

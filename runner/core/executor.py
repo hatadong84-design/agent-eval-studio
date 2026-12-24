@@ -363,18 +363,31 @@ def execute_batch(
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(**launch_kwargs)
-            context = browser.new_context(viewport={"width": 1280, "height": 840})
+            ctx_kwargs: dict[str, Any] = {"viewport": {"width": 1280, "height": 840}}
+            adapter_cfg = getattr(adapter, "config", None)
+            adapter_extra = getattr(adapter_cfg, "extra", None) if adapter_cfg is not None else None
+            raw_storage_state = str((adapter_extra or {}).get("storage_state_path") or "").strip()
+            if raw_storage_state:
+                storage_path = Path(raw_storage_state)
+                if not storage_path.is_file():
+                    raise FileNotFoundError(
+                        f"Configured storage_state_path does not exist: {storage_path}"
+                    )
+                ctx_kwargs["storage_state"] = str(storage_path)
+            context = browser.new_context(**ctx_kwargs)
             page = context.new_page()
 
+            pending_responses: list[Any] = []
             captured_sse_bodies: list[tuple[str, str]] = []
 
             def on_response(response: Any) -> None:
+                # Non-blocking Playwright sync API callback: only enqueue matching Response objects.
+                # Calling response.text() inside event handlers can deadlock or fail on open SSE streams.
                 try:
                     url = str(response.url or "")
                     if sse_pattern not in url:
                         return
-                    body = response.text()
-                    captured_sse_bodies.append((url, body))
+                    pending_responses.append(response)
                 except Exception:
                     pass
 
@@ -436,6 +449,7 @@ def execute_batch(
 
                     started_at = utc_now_iso()
                     t0 = time.perf_counter()
+                    pending_responses.clear()
                     captured_sse_bodies.clear()
                     shots: list[str] = []
                     answer = ""
@@ -524,6 +538,16 @@ def execute_batch(
                             write_dispatched = True
                         adapter.send_prompt(page, prompt)
                         adapter.wait_for_response(page, timeout_sec * 1000)
+
+                        # Drain queued SSE responses strictly outside the event callback
+                        for resp in list(pending_responses):
+                            try:
+                                r_url = str(getattr(resp, "url", "") or "")
+                                r_body = resp.text()
+                                captured_sse_bodies.append((r_url, r_body))
+                            except Exception:
+                                pass
+                        pending_responses.clear()
 
                         # Capture final page screenshot
                         shot_file = shots_root / f"q{seq:03d}_reply.png"

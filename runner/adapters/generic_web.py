@@ -31,15 +31,20 @@ DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
     },
     "controls": {
         "model_selector": 'select[name="model"]',
+        "model_option_selector": "",
         "effort_selector": 'select[name="reasoning_effort"]',
+        "effort_option_selector": "",
         "new_chat_selector": "",
     },
     "chat": {
         "input_selector": "textarea",
         "send_selector": 'button[type="submit"]',
         "assistant_message_selector": ".assistant-message",
+        "stop_selector": "",
+        "stop_grace_ms": 1500,
         "done_selector": "",
-        "idle_wait_ms": 1500,
+        "idle_wait_ms": 3500,
+        "poll_interval_ms": 300,
     },
     "sse": {
         "url_pattern": "/api/chat",
@@ -97,6 +102,10 @@ class GenericWebAdapter(SiteAdapter):
         hooks = self.profile.get("state_hooks") if isinstance(self.profile.get("state_hooks"), dict) else {}
         self.state_source_name = str(hooks.get("source_name") or "generic_web_state_api")
         self._last_read_level: dict[str, Any] = {}
+        self._captured_responses: list[Any] = []
+        self._response_handler: Any = None
+        self._response_page: Any = None
+        self.storage_state_path = str(config.extra.get("storage_state_path") or "").strip()
 
     def _validate_hook_url(self, raw_url: str, hooks: dict[str, Any]) -> str:
         parsed = urllib.parse.urlparse(raw_url)
@@ -196,6 +205,32 @@ class GenericWebAdapter(SiteAdapter):
             page.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
         return True
 
+    def _select_control_value(
+        self,
+        page: Any,
+        control_sel: str,
+        value: str,
+        option_sel_tmpl: str = "",
+    ) -> str:
+        loc = page.locator(control_sel).first
+        tag_name = ""
+        try:
+            tag_name = str(loc.evaluate("el => el.tagName.toLowerCase()") or "").strip().lower()
+        except Exception:
+            tag_name = ""
+        if tag_name == "select":
+            loc.select_option(value)
+            return str(loc.input_value() or value)
+        # Non-native dropdown (button/combobox/menu): click trigger, then click matching option
+        loc.click()
+        if option_sel_tmpl:
+            opt_sel = option_sel_tmpl.format(value=value)
+            opt_loc = page.locator(opt_sel)
+            if opt_loc.count() > 0:
+                opt_loc.first.click()
+                return str(opt_loc.first.inner_text() or value).strip() or value
+        return value
+
     def select_model_and_effort(
         self,
         page: Any,
@@ -208,15 +243,100 @@ class GenericWebAdapter(SiteAdapter):
 
         model_sel = controls.get("model_selector")
         if model_key and model_sel and page.locator(model_sel).count() > 0:
-            page.locator(model_sel).first.select_option(model_key)
-            applied_model = str(page.locator(model_sel).first.input_value() or model_key)
+            applied_model = self._select_control_value(
+                page,
+                model_sel,
+                model_key,
+                str(controls.get("model_option_selector") or ""),
+            )
 
         effort_sel = controls.get("effort_selector")
         if reasoning_effort and effort_sel and page.locator(effort_sel).count() > 0:
-            page.locator(effort_sel).first.select_option(reasoning_effort)
-            applied_effort = str(page.locator(effort_sel).first.input_value() or reasoning_effort)
+            applied_effort = self._select_control_value(
+                page,
+                effort_sel,
+                reasoning_effort,
+                str(controls.get("effort_option_selector") or ""),
+            )
 
         return {"modelId": applied_model, "reasoningEffort": applied_effort}
+
+    def attach_response_listener(self, page: Any) -> None:
+        """Attach an idempotent, NON-BLOCKING response listener that only records matching Response objects.
+
+        Playwright sync API forbids calling blocking APIs such as `response.text()` inside event callbacks.
+        Repeated calls detach the previous listener first to prevent duplicate frame counting.
+        Call `collect_captured_sse_events()` after `wait_for_response()` completes.
+        """
+        pattern = self.sse_url_pattern()
+        self._captured_responses = []
+
+        if self._response_handler is not None and self._response_page is not None:
+            remove_fn = getattr(self._response_page, "remove_listener", None)
+            if callable(remove_fn):
+                try:
+                    remove_fn("response", self._response_handler)
+                except Exception:
+                    pass
+            if self._response_page is page:
+                # Re-register cleanly so tests using fake pages without remove_listener still don't double-count
+                self._response_handler = None
+                self._response_page = None
+                if not callable(remove_fn):
+                    return
+
+        def _on_response(resp: Any) -> None:
+            url = str(getattr(resp, "url", "") or "")
+            if pattern and pattern in url:
+                self._captured_responses.append(resp)
+
+        self._response_handler = _on_response
+        self._response_page = page
+        page.on("response", _on_response)
+
+    def collect_captured_sse_events(self) -> tuple[list[dict[str, Any]], int]:
+        """Read recorded responses outside the event callback, parsing SSE `data:` frames safely."""
+        events: list[dict[str, Any]] = []
+        error_count = 0
+        for resp in list(self._captured_responses):
+            try:
+                body = resp.text()
+            except Exception:
+                error_count += 1
+                continue
+            for line in str(body or "").splitlines():
+                stripped = line.strip()
+                if not stripped.startswith("data:"):
+                    continue
+                payload_str = stripped[5:].strip()
+                if not payload_str or payload_str == "[DONE]":
+                    continue
+                try:
+                    raw_obj = json.loads(payload_str)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                parsed_ev = self.parse_sse_event({"event": "message", "data": raw_obj})
+                if parsed_ev is not None:
+                    events.append(parsed_ev)
+        self._captured_responses = []
+        return events, error_count
+
+    @staticmethod
+    def redact_storage_state(state: dict[str, Any]) -> dict[str, Any]:
+        """Return a redacted copy of Playwright storage_state safe for logs or audit artifacts."""
+        cloned = json.loads(json.dumps(state or {}, ensure_ascii=False))
+        for cookie in cloned.get("cookies") or []:
+            if isinstance(cookie, dict) and "value" in cookie:
+                cookie["value"] = "[REDACTED]"
+        for origin in cloned.get("origins") or []:
+            if not isinstance(origin, dict):
+                continue
+            for item in origin.get("localStorage") or []:
+                if isinstance(item, dict) and "name" in item:
+                    k = str(item.get("name") or "").lower()
+                    if any(tok in k for tok in ("key", "token", "auth", "secret", "session", "cookie")):
+                        item["value"] = "[REDACTED]"
+        return cloned
 
     def send_prompt(self, page: Any, prompt: str) -> None:
         controls = self.profile["controls"]
@@ -234,12 +354,44 @@ class GenericWebAdapter(SiteAdapter):
 
     def wait_for_response(self, page: Any, timeout_ms: int) -> None:
         chat = self.profile["chat"]
+        stop_sel = chat.get("stop_selector")
+        grace_ms = max(100, int(chat.get("stop_grace_ms") or 1500))
+        if stop_sel:
+            loc = page.locator(stop_sel)
+            saw_stop = False
+            try:
+                loc.first.wait_for(state="visible", timeout=min(grace_ms, timeout_ms))
+                saw_stop = True
+            except Exception:
+                saw_stop = False
+            if saw_stop:
+                try:
+                    loc.first.wait_for(state="hidden", timeout=timeout_ms)
+                except Exception:
+                    pass
         done_sel = chat.get("done_selector")
         if done_sel:
             page.locator(done_sel).first.wait_for(state="attached", timeout=timeout_ms)
             return
-        idle_ms = int(chat.get("idle_wait_ms") or 1500)
-        page.wait_for_timeout(min(idle_ms, timeout_ms))
+
+        # Poll the last assistant message text until it remains unchanged for `idle_wait_ms`
+        # (prevents truncating slow streaming replies with a single blind sleep).
+        idle_ms = max(300, int(chat.get("idle_wait_ms") or 3500))
+        poll_ms = max(50, int(chat.get("poll_interval_ms") or 300))
+        deadline = time.monotonic() + (max(timeout_ms, poll_ms) / 1000.0)
+        last_text = ""
+        last_change = time.monotonic()
+        while time.monotonic() < deadline:
+            cur_text = self.extract_answer(page)
+            if cur_text != last_text:
+                last_text = cur_text
+                last_change = time.monotonic()
+            elif cur_text and (time.monotonic() - last_change) * 1000.0 >= idle_ms:
+                return
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000.0))
+            if remaining_ms <= 0:
+                break
+            page.wait_for_timeout(min(poll_ms, remaining_ms))
 
     def extract_answer(self, page: Any) -> str:
         msg_sel = self.profile["chat"]["assistant_message_selector"]

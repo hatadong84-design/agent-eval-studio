@@ -555,3 +555,97 @@ test('verify-claims checkVersionAndTestCounts 纯函数校验版本与展示页�
   assert.ok(badErrs.some((e) => e.includes('CHANGELOG.md')));
   assert.ok(badErrs.some((e) => e.includes('161')));
 });
+
+test('v0.8.0: verify-claims 校验 pyproject.toml 版本一致且跳转页小于 4KB 保留 query/hash', async () => {
+  const { checkVersionAndTestCounts, checkRedirectStub } = await import('../scripts/verify-claims.mjs');
+  const okErrs = checkVersionAndTestCounts({
+    packageVersion: '0.8.0',
+    pyprojectVersion: '0.8.0',
+    readmeEn: '[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)',
+    readmeCn: '[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)',
+    changelog: '# Changelog\n\n## [0.8.0] - 2026-12-24\n',
+    buildScript: 'TEST_COUNT_NODE = 100\nTEST_COUNT_PYTHON = 66\n',
+    indexHtml: '<span><strong>166 条自动化测试</strong>（Node 100 + Python 66）</span>',
+  });
+  assert.deepEqual(okErrs, []);
+
+  const pyMismatch = checkVersionAndTestCounts({
+    packageVersion: '0.8.0',
+    packageLockVersion: '0.1.0',
+    packageLockRootVersion: '0.1.0',
+    pyprojectVersion: '0.7.2',
+    readmeEn: '[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)',
+    readmeCn: '[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)',
+    changelog: '# Changelog\n\n## [0.8.0] - 2026-12-24\n',
+    buildScript: 'TEST_COUNT_NODE = 100\nTEST_COUNT_PYTHON = 66\n',
+    indexHtml: '<span><strong>166 条自动化测试</strong>（Node 100 + Python 66）</span>',
+  });
+  assert.ok(pyMismatch.some((e) => e.includes('pyproject.toml')));
+  assert.ok(pyMismatch.some((e) => e.includes('package-lock.json version')));
+  assert.ok(pyMismatch.some((e) => e.includes('packages[""].version')));
+
+  const goodStub = '<!doctype html><meta http-equiv="refresh" content="0;url=./index.html"><script>location.replace("./index.html" + location.search + location.hash);</script><a href="./index.html">Open</a>';
+  assert.deepEqual(checkRedirectStub('docs/demo-studio.html', goodStub, './index.html'), []);
+  assert.ok(checkRedirectStub('docs/demo-studio.html', 'x'.repeat(5000), './index.html').some((e) => e.includes('4096')));
+  assert.ok(checkRedirectStub('docs/demo-studio.html', '<a href="./wrong.html">x</a>', './index.html').some((e) => e.includes('target')));
+});
+
+test('v0.8.0: validateMultiturnArtifact 拦截 offline_replay 篡改（MT-06 T2 / modelCallsMade）', async () => {
+  const { validateMultiturnArtifact, computeLfSha256Short } = await import('../scripts/verify-calibration-gate.mjs');
+  const replayPath = path.join(process.cwd(), 'docs/multiturn-assertion-v2-replay.json');
+  const replayRaw = fs.readFileSync(replayPath, 'utf8');
+  const replayData = JSON.parse(replayRaw);
+  const dsHash = computeLfSha256Short(
+    fs.readFileSync(path.join(process.cwd(), 'datasets/multiturn-trajectory-8.jsonl')),
+  );
+  assert.deepEqual(validateMultiturnArtifact(replayData, { rawText: replayRaw, expectedDatasetHash: dsHash }), []);
+  assert.equal(replayData.mode, 'offline_replay');
+  assert.equal(replayData.modelCallsMade, 0);
+  assert.equal(replayData.passedSessions, 5);
+  assert.equal(replayData.metricsSuppressed, undefined);
+
+  const badCalls = structuredClone(replayData);
+  badCalls.modelCallsMade = 1;
+  assert.ok(validateMultiturnArtifact(badCalls, { rawText: JSON.stringify(badCalls), expectedDatasetHash: dsHash }).some((e) => e.includes('modelCallsMade')));
+
+  const badMt06 = structuredClone(replayData);
+  const mt06 = badMt06.sessions.find((s) => Number(s.seq) === 6);
+  mt06.turns[1].passed = true;
+  assert.ok(validateMultiturnArtifact(badMt06, { rawText: JSON.stringify(badMt06), expectedDatasetHash: dsHash }).some((e) => e.includes('allTurnsPassed') || e.includes('firstDriftTurn')));
+});
+
+test('v0.8.0: validateWebCaptureArtifact 拦截 matchedCases/matched/datasetHash/mode 篡改与密钥泄漏', async () => {
+  const { validateWebCaptureArtifact, computeLfSha256Short } = await import('../scripts/verify-calibration-gate.mjs');
+  const webPath = path.join(process.cwd(), 'docs/web-third-party-nextchat-v080.json');
+  const webRaw = fs.readFileSync(webPath, 'utf8');
+  const webData = JSON.parse(webRaw);
+  const webDsHash = computeLfSha256Short(
+    fs.readFileSync(path.join(process.cwd(), 'datasets/web-third-party-smoke-10.jsonl')),
+  );
+  assert.deepEqual(validateWebCaptureArtifact(webData, { rawText: webRaw, expectedDatasetHash: webDsHash }), []);
+
+  const badMatched = structuredClone(webData);
+  badMatched.matchedCases = 999;
+  assert.ok(validateWebCaptureArtifact(badMatched, { rawText: JSON.stringify(badMatched), expectedDatasetHash: webDsHash }).some((e) => e.includes('matchedCases')));
+
+  const badRow = structuredClone(webData);
+  badRow.results[0].matched = !badRow.results[0].matched;
+  assert.ok(validateWebCaptureArtifact(badRow, { rawText: JSON.stringify(badRow), expectedDatasetHash: webDsHash }).some((e) => e.includes('matched mismatch')));
+
+  assert.ok(validateWebCaptureArtifact(webData, { rawText: webRaw, expectedDatasetHash: '0000000000000000' }).some((e) => e.includes('datasetHash')));
+
+  const badMode = structuredClone(webData);
+  badMode.mode = 'mock';
+  assert.ok(validateWebCaptureArtifact(badMode, { rawText: JSON.stringify(badMode), expectedDatasetHash: webDsHash }).some((e) => e.includes('mode')));
+
+  const fakeKey = ['sk', 'proj', 'c'.repeat(32)].join('-');
+  assert.ok(validateWebCaptureArtifact(webData, { rawText: `${webRaw} ${fakeKey}`, expectedDatasetHash: webDsHash }).some((e) => e.includes('secret')));
+
+  const badSseType = structuredClone(webData);
+  badSseType.results[0].sseDeltaEvents = 'lots';
+  assert.ok(validateWebCaptureArtifact(badSseType, { rawText: JSON.stringify(badSseType), expectedDatasetHash: webDsHash }).some((e) => e.includes('sseDeltaEvents')));
+
+  const badBoolStr = structuredClone(webData);
+  badBoolStr.results[0].matched = 'false';
+  assert.ok(validateWebCaptureArtifact(badBoolStr, { rawText: JSON.stringify(badBoolStr), expectedDatasetHash: webDsHash }).some((e) => e.includes('matched mismatch')));
+});

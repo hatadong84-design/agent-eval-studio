@@ -86,8 +86,11 @@ const SHOWCASE_REQUIRED_CLAIMS = [
 export const REQUIRED_HTML_CLAIMS = {
   'docs/benchmark-live.html': ALL_CANONICAL_CLAIMS,
   'docs/index.html': SHOWCASE_REQUIRED_CLAIMS,
-  'docs/demo-studio.html': SHOWCASE_REQUIRED_CLAIMS,
-  'demo-studio.html': SHOWCASE_REQUIRED_CLAIMS,
+};
+
+export const REDIRECT_STUBS = {
+  'docs/demo-studio.html': './index.html',
+  'demo-studio.html': './docs/index.html',
 };
 
 export const REQUIRED_MD_CLAIMS = {
@@ -95,12 +98,31 @@ export const REQUIRED_MD_CLAIMS = {
   'README_CN.md': ALL_CANONICAL_CLAIMS,
 };
 
+export function checkRedirectStub(relPath, html, expectedTarget, maxBytes = 4096) {
+  const errors = [];
+  const raw = String(html || '');
+  const size = Buffer.byteLength(raw, 'utf8');
+  if (size >= maxBytes) {
+    errors.push(`${relPath}: redirect stub too large (${size} bytes >= ${maxBytes})`);
+  }
+  if (!raw.includes(`href="${expectedTarget}"`) || !raw.includes(`url=${expectedTarget}`)) {
+    errors.push(`${relPath}: redirect stub missing target "${expectedTarget}"`);
+  }
+  if (!raw.includes('location.search') || !raw.includes('location.hash')) {
+    errors.push(`${relPath}: redirect stub must preserve location.search and location.hash`);
+  }
+  return errors;
+}
+
 export function checkMissingClaims(found, requiredKeys) {
   return (requiredKeys || []).filter((k) => !(k in found));
 }
 
 export function checkVersionAndTestCounts({
   packageVersion = '',
+  packageLockVersion = '',
+  packageLockRootVersion = '',
+  pyprojectVersion = '',
   readmeEn = '',
   readmeCn = '',
   changelog = '',
@@ -112,6 +134,15 @@ export function checkVersionAndTestCounts({
   if (!pkgVer) {
     errors.push('package.json missing version');
   } else {
+    if (packageLockVersion && String(packageLockVersion).trim() !== pkgVer) {
+      errors.push(`package-lock.json version (${packageLockVersion}) != package.json version (${pkgVer})`);
+    }
+    if (packageLockRootVersion && String(packageLockRootVersion).trim() !== pkgVer) {
+      errors.push(`package-lock.json packages[""].version (${packageLockRootVersion}) != package.json version (${pkgVer})`);
+    }
+    if (pyprojectVersion && String(pyprojectVersion).trim() !== pkgVer) {
+      errors.push(`pyproject.toml version (${pyprojectVersion}) != package.json version (${pkgVer})`);
+    }
     const enMatch = String(readmeEn).match(/release-v(\d+\.\d+\.\d+)/);
     const cnMatch = String(readmeCn).match(/release-v(\d+\.\d+\.\d+)/);
     const clMatch = String(changelog).match(/^##\s+\[(\d+\.\d+\.\d+)\]/m);
@@ -197,7 +228,18 @@ function main() {
     }
   }
 
+  for (const [rel, expectedTarget] of Object.entries(REDIRECT_STUBS)) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) {
+      errors.push(`${rel}: redirect stub file missing`);
+      continue;
+    }
+    errors.push(...checkRedirectStub(rel, fs.readFileSync(abs, 'utf8'), expectedTarget));
+  }
+
   const pkgPath = path.join(ROOT, 'package.json');
+  const lockPath = path.join(ROOT, 'package-lock.json');
+  const pyprojectPath = path.join(ROOT, 'pyproject.toml');
   const buildPath = path.join(ROOT, 'scripts/build-demo-studio.py');
   const indexPath = path.join(ROOT, 'docs/index.html');
   const clPath = path.join(ROOT, 'CHANGELOG.md');
@@ -212,9 +254,25 @@ function main() {
     fs.existsSync(cnPath)
   ) {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    let packageLockVersion = '';
+    let packageLockRootVersion = '';
+    if (fs.existsSync(lockPath)) {
+      const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      packageLockVersion = String(lock.version || '');
+      packageLockRootVersion = String(lock.packages?.['']?.version || '');
+    }
+    let pyprojectVersion = '';
+    if (fs.existsSync(pyprojectPath)) {
+      const pyText = fs.readFileSync(pyprojectPath, 'utf8');
+      const mVer = pyText.match(/^\s*version\s*=\s*"([^"]+)"/m);
+      pyprojectVersion = mVer ? mVer[1] : '';
+    }
     errors.push(
       ...checkVersionAndTestCounts({
         packageVersion: pkg.version,
+        packageLockVersion,
+        packageLockRootVersion,
+        pyprojectVersion,
         readmeEn: fs.readFileSync(enPath, 'utf8'),
         readmeCn: fs.readFileSync(cnPath, 'utf8'),
         changelog: fs.readFileSync(clPath, 'utf8'),

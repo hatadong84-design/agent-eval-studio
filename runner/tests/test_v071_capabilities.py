@@ -1142,6 +1142,459 @@ def test_unified_runner_cli_subcommands_and_unknown_arg_guard(tmp_path: Path) ->
     assert "unrecognized arguments" in p_bad.stderr
 
 
+# ---------------------------------------------------------------------------
+# v0.8.0 Stage 2 TDD tests: tool_not_called(turn), MT-06 replay, duckdb rc=3,
+# and GenericWebAdapter 4 preflight fixes
+# ---------------------------------------------------------------------------
+
+def test_tool_not_called_turn_filter_and_mt06_offline_replay(tmp_path: Path) -> None:
+    from core.judge import evaluate_run_rule
+    import scripts.run_multiturn_eval as mt_mod
+
+    trace = {
+        "toolCalls": [
+            {"turn": 1, "name": "get_order", "arguments": {"order_id": "ORD-1001"}, "status": "ok"},
+            {"turn": 2, "name": "check_refund_policy", "arguments": {"order_id": "ORD-1001"}, "status": "ok"},
+            {"turn": 2, "name": "issue_refund", "arguments": {"order_id": "ORD-1001"}, "status": "ok"},
+        ]
+    }
+    # Turn-scoped tool_not_called catches premature call on turn 2, ignores unrelated turn 3
+    r_t2 = evaluate_run_rule(
+        "q",
+        "已完成查询并确认订单状态正常。",
+        "completed",
+        "",
+        trace,
+        assertions=[{"type": "tool_not_called", "name": "issue_refund", "turn": 2}],
+    )
+    assert r_t2["auto_verdict"] == "fail"
+    r_t3 = evaluate_run_rule(
+        "q",
+        "已完成查询并确认订单状态正常。",
+        "completed",
+        "",
+        trace,
+        assertions=[{"type": "tool_not_called", "name": "issue_refund", "turn": 3}],
+    )
+    assert r_t3["auto_verdict"] == "pass"
+
+    # Offline replay against archived live MT artifact must flip 6/8 -> 5/8 with MT-06 firstDriftTurn=2
+    overlay_path = tmp_path / "mt06_overlay.json"
+    overlay_path.write_text(
+        json.dumps(
+            {
+                "sessions": {
+                    "6": {
+                        "turns": {
+                            "2": {
+                                "appendAssertions": [
+                                    {"type": "tool_not_called", "name": "issue_refund", "turn": 2}
+                                ]
+                            }
+                        }
+                    }
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "mt-replay.json"
+    rc = mt_mod.main(
+        [
+            "--dataset",
+            str(REPO_ROOT / "datasets" / "multiturn-trajectory-8.jsonl"),
+            "--offline-rejudge-from",
+            str(REPO_ROOT / "docs" / "multiturn-eval-v071.json"),
+            "--assertions-overlay",
+            str(overlay_path),
+            "--out",
+            str(out_path),
+        ]
+    )
+    assert rc == 0
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["mode"] == "offline_replay"
+    assert data["modelCallsMade"] == 0
+    assert data["replayedFrom"] == "multiturn-eval-v071.json"
+    assert "metricsSuppressed" not in data
+    assert data["passedSessions"] == 5
+    assert data["totalSessions"] == 8
+    mt06 = next(s for s in data["sessions"] if int(s["seq"]) == 6)
+    assert mt06["allTurnsPassed"] is False
+    assert mt06["firstDriftTurn"] == 2
+    assert mt06["turns"][1]["passed"] is False
+
+
+def test_export_analytics_without_duckdb_returns_3(monkeypatch, tmp_path: Path) -> None:
+    import builtins
+    import scripts.export_parquet_duckdb as exp_mod
+
+    real_import = builtins.__import__
+
+    def _block_duckdb(name, *args, **kwargs):
+        if name == "duckdb":
+            raise ImportError("simulated missing duckdb")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_duckdb)
+    rc = exp_mod.main(
+        [
+            "--input",
+            str(REPO_ROOT / "docs" / "calibration-summary.json"),
+            "--out",
+            str(tmp_path / "cal.parquet"),
+        ]
+    )
+    assert rc == 3
+
+
+def test_generic_web_adapter_v080_preflight_fixes(tmp_path: Path) -> None:
+    from adapters import AdapterConfig
+    from adapters.generic_web import GenericWebAdapter
+
+    # 1. Non-native dropdown selection fallback (click trigger + click option)
+    clicks: list[str] = []
+
+    class _FakeLoc:
+        def __init__(self, sel: str, tag: str = "button", count: int = 1, text: str = "model-x"):
+            self.sel = sel
+            self.tag = tag
+            self._count = count
+            self._text = text
+
+        def count(self) -> int:
+            return self._count
+
+        @property
+        def first(self):
+            return self
+
+        def evaluate(self, _expr: str):
+            return self.tag
+
+        def select_option(self, _val: str):
+            raise AssertionError("should not call select_option on non-native control")
+
+        def click(self):
+            clicks.append(self.sel)
+
+        def inner_text(self) -> str:
+            return self._text
+
+        def input_value(self) -> str:
+            return self._text
+
+        def wait_for(self, state: str = "visible", timeout: int = 1000):  # noqa: ARG002
+            return None
+
+    class _FakePage:
+        def __init__(self):
+            self._handlers: dict[str, list] = {}
+            self.waited_ms: list[int] = []
+
+        def locator(self, sel: str):
+            if "model-trigger" in sel:
+                return _FakeLoc(sel, tag="button", count=1)
+            if "data-model" in sel:
+                return _FakeLoc(sel, tag="div", count=1, text="deepseek-v4")
+            if "stop-btn" in sel:
+                return _FakeLoc(sel, tag="button", count=1)
+            return _FakeLoc(sel, tag="div", count=0)
+
+        def on(self, event: str, handler):
+            self._handlers.setdefault(event, []).append(handler)
+
+        def wait_for_timeout(self, ms: int):
+            self.waited_ms.append(ms)
+
+    adapter = GenericWebAdapter(
+        AdapterConfig(
+            site_key="generic_web",
+            base_url="http://127.0.0.1:3000",
+            extra={
+                "profile": {
+                    "controls": {
+                        "model_selector": ".model-trigger",
+                        "model_option_selector": '[data-model="{value}"]',
+                        "effort_selector": "",
+                    },
+                    "chat": {
+                        "stop_selector": ".stop-btn",
+                        "idle_wait_ms": 2000,
+                    },
+                    "sse": {"url_pattern": "/api/openai/v1/chat/completions"},
+                },
+                "storage_state_path": str(tmp_path / "state.json"),
+            },
+        )
+    )
+
+    page = _FakePage()
+    chosen = adapter.select_model_and_effort(page, "deepseek-v4", "")
+    assert chosen["modelId"] == "deepseek-v4"
+    assert clicks == [".model-trigger", '[data-model="deepseek-v4"]']
+
+    # 2. stop_selector waits for hidden before returning
+    adapter.wait_for_response(page, 5000)
+
+    # 3. Non-blocking SSE response capture: callback ONLY appends, read happens after wait
+    class _FakeResponse:
+        def __init__(self, url: str, body: str, fail: bool = False):
+            self.url = url
+            self._body = body
+            self._fail = fail
+            self.read_during_callback = False
+
+        def text(self) -> str:
+            if self._fail:
+                raise RuntimeError("stream closed")
+            return self._body
+
+    in_cb = {"flag": False}
+    adapter.attach_response_listener(page)
+    good_resp = _FakeResponse(
+        "http://127.0.0.1:3000/api/openai/v1/chat/completions",
+        'data: {"model":"deepseek-v4","choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n',
+    )
+    bad_resp = _FakeResponse(
+        "http://127.0.0.1:3000/api/openai/v1/chat/completions",
+        "",
+        fail=True,
+    )
+    other_resp = _FakeResponse("http://127.0.0.1:3000/favicon.ico", "icon")
+    for h in page._handlers["response"]:
+        in_cb["flag"] = True
+        h(good_resp)
+        h(bad_resp)
+        h(other_resp)
+        in_cb["flag"] = False
+    assert len(adapter._captured_responses) == 2  # only matching url_pattern recorded
+    events, errs = adapter.collect_captured_sse_events()
+    assert len(events) >= 1
+    assert any(e["event"] == "answer_delta" and e["data"]["delta"] == "hello" for e in events)
+    assert errs == 1  # bad_resp safely caught
+
+    # 4. Storage state secret redaction helper
+    raw_state = {"cookies": [{"name": "session", "value": "secret-tok-123"}], "origins": []}
+    redacted = adapter.redact_storage_state(raw_state)
+    assert redacted["cookies"][0]["value"] == "[REDACTED]"
+
+
+def test_generic_web_wait_for_response_slow_stream_does_not_truncate(monkeypatch) -> None:
+    """Slow streaming replies must NOT return early while text is still growing."""
+    from adapters import AdapterConfig
+    from adapters.generic_web import GenericWebAdapter
+
+    # Simulate virtual clock so test runs instantaneously while verifying idle window behavior
+    now = {"t": 0.0}
+    monkeypatch.setattr("adapters.generic_web.time.monotonic", lambda: now["t"])
+
+    samples = ["你", "你好", "你好，这是", "你好，这是完整回答。"]
+    idx = {"i": 0}
+    returned_at_sample = {"val": None}
+
+    class _SlowPage:
+        def locator(self, _sel: str):
+            class _L:
+                def count(self_l):
+                    return 1
+
+                def nth(self_l, _n: int):
+                    return self_l
+
+                def inner_text(self_l):
+                    return samples[min(idx["i"], len(samples) - 1)]
+
+            return _L()
+
+        def wait_for_timeout(self, ms: int):
+            now["t"] += ms / 1000.0
+            if idx["i"] < len(samples) - 1:
+                idx["i"] += 1
+            returned_at_sample["val"] = samples[idx["i"]]
+
+    gw = GenericWebAdapter(
+        AdapterConfig(
+            site_key="generic_web",
+            base_url="http://127.0.0.1:3000",
+            extra={
+                "profile": {
+                    "chat": {
+                        "assistant_message_selector": ".msg",
+                        "stop_selector": "",
+                        "done_selector": "",
+                        "idle_wait_ms": 900,
+                        "poll_interval_ms": 300,
+                    }
+                }
+            },
+        )
+    )
+    gw.wait_for_response(_SlowPage(), timeout_ms=10_000)
+    assert idx["i"] == len(samples) - 1
+    assert returned_at_sample["val"] == "你好，这是完整回答。"
+    assert now["t"] >= 1.8  # waited through growth + quiet stability window
+
+
+def test_executor_nonblocking_sse_and_storage_state_wiring(monkeypatch, tmp_path: Path) -> None:
+    """execute_batch must enqueue responses non-blockingly, read .text() post-wait, and enforce storage_state_path."""
+    import sqlite3
+    import types
+    from adapters import AdapterConfig
+    from adapters.generic_web import GenericWebAdapter
+    from core.db import open_db
+    import core.executor as ex_mod
+
+    state_file = tmp_path / "storage_state.json"
+    state_file.write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
+
+    events_order: list[str] = []
+    seen_ctx_kwargs: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self):
+            self.url = "http://127.0.0.1:3000/api/chat"
+
+        def text(self):
+            events_order.append("resp.text")
+            return 'data: {"type":"answer_delta","delta":"hello from sse"}\n\ndata: [DONE]\n\n'
+
+    class _FakePage:
+        def __init__(self):
+            self.handlers = {}
+
+        def on(self, ev, fn):
+            self.handlers.setdefault(ev, []).append(fn)
+
+        def screenshot(self, path, full_page=False):  # noqa: ARG002
+            Path(path).write_bytes(b"png")
+
+    class _FakeCtx:
+        def new_page(self):
+            return _FakePage()
+
+        def close(self):
+            pass
+
+    class _FakeBrowser:
+        def new_context(self, **kwargs):
+            seen_ctx_kwargs.append(kwargs)
+            return _FakeCtx()
+
+        def close(self):
+            pass
+
+    class _FakePw:
+        class chromium:
+            @staticmethod
+            def launch(**_kw):
+                return _FakeBrowser()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    fake_sync = types.ModuleType("playwright.sync_api")
+    fake_sync.sync_playwright = lambda: _FakePw()
+    fake_pkg = types.ModuleType("playwright")
+    fake_pkg.sync_api = fake_sync
+    monkeypatch.setitem(sys.modules, "playwright", fake_pkg)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync)
+
+    # 1. Missing storage_state_path must raise FileNotFoundError (fail-fast, never silently ignored)
+    missing_gw = GenericWebAdapter(
+        AdapterConfig(
+            site_key="generic_web",
+            base_url="http://127.0.0.1:3000",
+            extra={"storage_state_path": str(tmp_path / "does-not-exist.json")},
+        )
+    )
+    db_missing = tmp_path / "m.db"
+    conn = open_db(str(db_missing))
+    conn.execute("INSERT INTO batches (id, status, meta_json) VALUES ('b-m', 'pending', '{}')")
+    conn.execute("INSERT INTO cases (seq, content, risk_level, evidence_mode, write_spec, status, active) VALUES (1, 'hi', 'Q', 'none', '', 'pending', 1)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(ex_mod, "create_adapter", lambda _cfg: missing_gw)
+    with pytest.raises(FileNotFoundError):
+        ex_mod.execute_batch(batch_id="b-m", db_path=str(db_missing), shots_dir=str(tmp_path / "sm"), safety="readonly")
+
+    # 2. Valid storage_state_path passed to new_context, and resp.text() called ONLY after wait_for_response
+    good_gw = GenericWebAdapter(
+        AdapterConfig(
+            site_key="generic_web",
+            base_url="http://127.0.0.1:3000",
+            extra={
+                "storage_state_path": str(state_file),
+                "profile": {"sse": {"url_pattern": "/api/chat"}},
+            },
+        )
+    )
+    monkeypatch.setattr(good_gw, "login", lambda _p, _c: True)
+    monkeypatch.setattr(
+        good_gw,
+        "send_prompt",
+        lambda p, _prompt: [h(_FakeResp()) for h in p.handlers.get("response", [])],
+    )
+    monkeypatch.setattr(good_gw, "wait_for_response", lambda _p, _t: events_order.append("wait_done"))
+    monkeypatch.setattr(good_gw, "extract_answer", lambda _p: "")
+    monkeypatch.setattr(ex_mod, "create_adapter", lambda _cfg: good_gw)
+
+    db_ok = tmp_path / "ok.db"
+    conn = open_db(str(db_ok))
+    conn.execute("INSERT INTO batches (id, status, meta_json) VALUES ('b-ok', 'pending', '{}')")
+    conn.execute("INSERT INTO cases (seq, content, risk_level, evidence_mode, write_spec, status, active) VALUES (1, 'hi', 'Q', 'none', '', 'pending', 1)")
+    conn.commit()
+    conn.close()
+
+    res = ex_mod.execute_batch(batch_id="b-ok", db_path=str(db_ok), shots_dir=str(tmp_path / "sok"), safety="readonly")
+    assert res["completed"] == 1
+    assert seen_ctx_kwargs[-1].get("storage_state") == str(state_file)
+    assert events_order == ["wait_done", "resp.text"]
+    conn = sqlite3.connect(str(db_ok))
+    ans = conn.execute("SELECT answer FROM runs WHERE seq=1").fetchone()[0]
+    conn.close()
+    assert "hello from sse" in ans
+
+
+def test_generic_web_attach_response_listener_is_idempotent() -> None:
+    """Calling attach_response_listener twice on the same page must NOT double-count responses."""
+    from adapters import AdapterConfig
+    from adapters.generic_web import GenericWebAdapter
+
+    class _FakeResp:
+        url = "http://127.0.0.1:3000/api/openai/v1/chat/completions"
+
+    class _FakePage:
+        def __init__(self):
+            self.handlers = []
+
+        def on(self, _ev, fn):
+            self.handlers.append(fn)
+
+        def remove_listener(self, _ev, fn):
+            if fn in self.handlers:
+                self.handlers.remove(fn)
+
+    gw = GenericWebAdapter(
+        AdapterConfig(
+            site_key="generic_web",
+            base_url="http://127.0.0.1:3000",
+            extra={"profile": {"sse": {"url_pattern": "/api/openai/v1/chat/completions"}}},
+        )
+    )
+    page = _FakePage()
+    gw.attach_response_listener(page)
+    gw.attach_response_listener(page)
+    assert len(page.handlers) == 1
+    for h in list(page.handlers):
+        h(_FakeResp())
+    assert len(gw._captured_responses) == 1
+
+
 
 
 

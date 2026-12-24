@@ -21,8 +21,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_HTML_BYTES = 1_572_864  # 1.5 MB
-TEST_COUNT_NODE = 98
-TEST_COUNT_PYTHON = 62
+TEST_COUNT_NODE = 101
+TEST_COUNT_PYTHON = 68
 TEST_COUNT_TOTAL = TEST_COUNT_NODE + TEST_COUNT_PYTHON
 PNG_DATA_URL_RE = re.compile(r"^data:image/png;base64,[A-Za-z0-9+/=]+$")
 
@@ -1599,16 +1599,32 @@ renderMismatches();
         .replace("__BENCH_HREF__", "./benchmark-live.html")
         .replace("__ARCH_HREF__", "../ARCHITECTURE.md")
     )
-    root_html = (
-        html.replace("__REPORT_HREF__", "./docs/production-report-demo.html")
-        .replace("__BENCH_HREF__", "./docs/benchmark-live.html")
-        .replace("__ARCH_HREF__", "./ARCHITECTURE.md")
-    )
+
+    def _redirect_stub(target: str, title: str) -> str:
+        return (
+            "<!doctype html>\n"
+            '<html lang="zh-CN">\n'
+            "<head>\n"
+            '<meta charset="utf-8">\n'
+            f"<title>{title}</title>\n"
+            f'<meta http-equiv="refresh" content="0;url={target}">\n'
+            "<script>\n"
+            f'(function(){{var t={json.dumps(target)};location.replace(t+(location.search||"")+(location.hash||""));}})();\n'
+            "</script>\n"
+            "</head>\n"
+            "<body>\n"
+            f'<p>Redirecting to <a href="{target}">Agent Eval Studio Showcase</a>…</p>\n'
+            "</body>\n"
+            "</html>\n"
+        )
+
+    docs_redirect = _redirect_stub("./index.html", "Agent Eval Studio Showcase")
+    root_redirect = _redirect_stub("./docs/index.html", "Agent Eval Studio Showcase")
 
     outputs = [
         (REPO_ROOT / "docs" / "index.html", docs_html),
-        (REPO_ROOT / "docs" / "demo-studio.html", docs_html),
-        (REPO_ROOT / "demo-studio.html", root_html),
+        (REPO_ROOT / "docs" / "demo-studio.html", docs_redirect),
+        (REPO_ROOT / "demo-studio.html", root_redirect),
     ]
     for path, content in outputs:
         path.parent.mkdir(parents=True, exist_ok=True)

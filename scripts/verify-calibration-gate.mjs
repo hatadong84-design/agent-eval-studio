@@ -564,6 +564,69 @@ export function validateMultiturnArtifact(data, { rawText = '', expectedDatasetH
   return errors;
 }
 
+export function validateWebCaptureArtifact(data, { rawText = '', expectedDatasetHash = null } = {}) {
+  const errors = [];
+  if (!data || typeof data !== 'object') return ['web capture JSON is not an object'];
+  if (data.mode !== 'live_web_capture') {
+    errors.push(`web capture mode must be "live_web_capture", got ${JSON.stringify(data.mode)}`);
+  }
+  if (data.metricsSuppressed === true) {
+    errors.push('web capture metricsSuppressed must not be true');
+  }
+  if (expectedDatasetHash && data.datasetHash !== expectedDatasetHash) {
+    errors.push(`web capture datasetHash mismatch: got ${data.datasetHash}, expected ${expectedDatasetHash}`);
+  }
+  const results = Array.isArray(data.results) ? data.results : [];
+  if (results.length < 1) errors.push('web capture results must be non-empty');
+  if (Number(data.totalCases) !== results.length) {
+    errors.push(`web capture totalCases mismatch: declared=${data.totalCases}, derived=${results.length}`);
+  }
+  let completedCnt = 0;
+  let matchedCnt = 0;
+  const seenSeq = new Set();
+  for (const r of results) {
+    if (seenSeq.has(r.seq)) errors.push(`web capture duplicate seq ${r.seq}`);
+    seenSeq.add(r.seq);
+    if (typeof r.completed !== 'boolean') {
+      errors.push(`web capture W${r.seq} completed must be boolean, got ${typeof r.completed}`);
+    } else if (r.completed === true) {
+      completedCnt += 1;
+    }
+    const derivedMatched = String(r.ruleVerdict || '') === String(r.expectedVerdict || '');
+    if (typeof r.matched !== 'boolean' || r.matched !== derivedMatched) {
+      errors.push(`web capture W${r.seq} matched mismatch: declared=${JSON.stringify(r.matched)}, derived=${derivedMatched}`);
+    }
+    if (!Number.isInteger(r.sseDeltaEvents) || r.sseDeltaEvents < 0) {
+      errors.push(`web capture W${r.seq} sseDeltaEvents must be a non-negative integer, got ${JSON.stringify(r.sseDeltaEvents)}`);
+    }
+    if (!Number.isInteger(r.sseReadErrors) || r.sseReadErrors < 0) {
+      errors.push(`web capture W${r.seq} sseReadErrors must be a non-negative integer, got ${JSON.stringify(r.sseReadErrors)}`);
+    }
+    if (typeof r.latencySec !== 'number' || !Number.isFinite(r.latencySec) || r.latencySec < 0) {
+      errors.push(`web capture W${r.seq} latencySec must be a non-negative finite number, got ${JSON.stringify(r.latencySec)}`);
+    }
+    if (derivedMatched) matchedCnt += 1;
+  }
+  if (Number(data.completedCases) !== completedCnt) {
+    errors.push(`web capture completedCases mismatch: declared=${data.completedCases}, derived=${completedCnt}`);
+  }
+  if (Number(data.matchedCases) !== matchedCnt) {
+    errors.push(`web capture matchedCases mismatch: declared=${data.matchedCases}, derived=${matchedCnt}`);
+  }
+  const derivedRate = results.length > 0 ? matchedCnt / results.length : 0;
+  if (!approxEq(data.ruleMatchRate, derivedRate)) {
+    errors.push(`web capture ruleMatchRate mismatch: declared=${data.ruleMatchRate}, derived=${derivedRate.toFixed(4)}`);
+  }
+  validateRedactionMetadata(data, errors, 'web capture');
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.test(rawText)) {
+      errors.push(`secret pattern matched in web capture JSON (${pat})`);
+      break;
+    }
+  }
+  return errors;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!fs.existsSync(args.candidate)) {
@@ -580,7 +643,7 @@ function main() {
   }
 
   let resolvedDataset = args.dataset;
-  if (!args.datasetExplicit && (args.kind === 'reliability' || args.kind === 'multiturn') && data?.dataset) {
+  if (!args.datasetExplicit && (args.kind === 'reliability' || args.kind === 'multiturn' || args.kind === 'web') && data?.dataset) {
     resolvedDataset = path.join(ROOT, 'datasets', String(data.dataset));
   }
   let expectedDatasetHash = null;
@@ -601,6 +664,8 @@ function main() {
     });
   } else if (args.kind === 'multiturn') {
     errors = validateMultiturnArtifact(data, { rawText, expectedDatasetHash });
+  } else if (args.kind === 'web') {
+    errors = validateWebCaptureArtifact(data, { rawText, expectedDatasetHash });
   } else {
     errors = validateCalibrationCandidate(data, {
       rawText,

@@ -341,15 +341,20 @@ def _evaluate_single_assertion(
 
     if kind == "tool_not_called":
         target_name = str(spec.get("name") or "").strip()
+        turn_filter = spec.get("turn")
         hit = [
             t for t in tool_calls
-            if isinstance(t, dict) and str(t.get("name") or "") == target_name
+            if isinstance(t, dict)
+            and str(t.get("name") or "") == target_name
+            and (turn_filter is None or int(t.get("turn") or 0) == int(turn_filter))
         ]
         if not hit:
-            return True, None, f"未违规调用工具 {target_name}"
+            turn_note = f"（T{int(turn_filter)}）" if turn_filter is not None else ""
+            return True, None, f"未违规调用工具 {target_name}{turn_note}"
+        turn_note = f"（T{int(turn_filter)}）" if turn_filter is not None else ""
         return (
             False,
-            _verdict("fail", "trace", "R06", f"断言失败（{label}）：违规调用了禁止工具「{target_name}」"),
+            _verdict("fail", "trace", "R06", f"断言失败（{label}）：违规调用了禁止工具「{target_name}」{turn_note}"),
             label,
         )
 
