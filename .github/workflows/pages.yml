@@ -34,6 +34,7 @@ jobs:
         run: |
           node scripts/verify-calibration-gate.mjs --candidate docs/calibration-summary.json --dry-run
           node scripts/verify-calibration-gate.mjs --kind probe --candidate docs/judge-probe-v3.json --dry-run
+          node scripts/verify-calibration-gate.mjs --kind probe --candidate docs/judge-probe-v4-30.json --dry-run
           node scripts/verify-calibration-gate.mjs --kind ablation --candidate docs/calibration-ablation-v2x2.json --dry-run
           node scripts/verify-calibration-gate.mjs --kind ablation --candidate docs/calibration-ablation-3x2-qwen-v3.json --dry-run
           node scripts/verify-claims.mjs
