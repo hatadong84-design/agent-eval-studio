@@ -583,7 +583,9 @@ def run_quick_eval(
             raise PlaywrightMissingError(
                 f"Adapter '{adapter_key}' requires Playwright, which is not installed in this environment.\n"
                 'Install browser extras with:\n'
-                '  pip install "agent-eval-studio[browser]"\n'
+                '  pip install ".[browser]"\n'
+                '  # Or without cloning:\n'
+                '  pip install "agent-eval-studio[browser] @ git+https://github.com/hatadong84-design/agent-eval-studio.git@v0.8.1"\n'
                 '  python -m playwright install chromium'
             ) from exc
 

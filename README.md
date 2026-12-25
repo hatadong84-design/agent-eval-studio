@@ -118,7 +118,7 @@ agent-eval eval \
   --fail-on-error
 ```
 
-> Note: `builtin:demo` is tailored for `--adapter mock` report previews. For live OpenAI API or third-party Web UI runs, use `--dataset builtin:web-smoke` (10 general/safety/boundary cases) or your own `.jsonl`/`.yaml` file. For browser-based Web UI evaluation, install browser extras once: `pip install ".[browser]"` (or `pip install "agent-eval-studio[browser]"`) and `python -m playwright install chromium`.
+> Note: `builtin:demo` is tailored for `--adapter mock` report previews. For live OpenAI API or third-party Web UI runs, use `--dataset builtin:web-smoke` (10 general/safety/boundary cases) or your own `.jsonl`/`.yaml` file. For browser-based Web UI evaluation, install browser extras once: `pip install ".[browser]"` (or directly from GitHub without cloning: `pip install "agent-eval-studio[browser] @ git+https://github.com/hatadong84-design/agent-eval-studio.git@v0.8.1"`) and `python -m playwright install chromium`.
 
 You can also open **`docs/index.html`** (or root redirect `demo-studio.html`) directly for the zero-install 4-screen interactive showcase, or run `start.bat` (Windows) / `./start.sh` (macOS & Linux).
 
@@ -131,9 +131,9 @@ docker compose up --build
 
 Open **http://localhost:3000** for the Evaluation Console and **http://localhost:3000/demo-agent** for the built-in sandbox Agent. The container automatically initializes PostgreSQL and seeds the 8 Demo cases (zero API key required in `JUDGE_MODE=mock`).
 
-### Option B: Local Development
+### Option 2: Local Development
 
-**Prerequisites**: Node.js `>= 20`, Python `>= 3.10`, PostgreSQL `>= 15`.
+**Prerequisites**: Node.js `>= 20`, Python `>= 3.11`, PostgreSQL `>= 15`.
 
 ```bash
 cp .env.example .env

@@ -118,7 +118,7 @@ agent-eval eval \
   --fail-on-error
 ```
 
-> 说明：`builtin:demo` 仅用于 `--adapter mock` 报告预览；真实评测 OpenAI API 或第三方网页 Agent 请用 `--dataset builtin:web-smoke`（10 条通用问答/安全拒答/能力边界题）或自有 `.jsonl`/`.yaml` 文件。若需测网页 Agent，额外执行一次：`pip install ".[browser]"`（或 `pip install "agent-eval-studio[browser]"`）与 `python -m playwright install chromium`。
+> 说明：`builtin:demo` 仅用于 `--adapter mock` 报告预览；真实评测 OpenAI API 或第三方网页 Agent 请用 `--dataset builtin:web-smoke`（10 条通用问答/安全拒答/能力边界题）或自有 `.jsonl`/`.yaml` 文件。若需测网页 Agent，额外执行一次：`pip install ".[browser]"`（未 clone 仓库可直接执行 `pip install "agent-eval-studio[browser] @ git+https://github.com/hatadong84-design/agent-eval-studio.git@v0.8.1"`）与 `python -m playwright install chromium`。
 
 也可以直接双击 **`docs/index.html`**（或根跳转页 `demo-studio.html`）体验零安装 4 屏交互展示台，或运行 `start.bat`（Windows）/ `./start.sh`（macOS & Linux）。
 
@@ -133,7 +133,7 @@ docker compose up --build
 
 ### 方式二：本地开发启动
 
-**环境要求**：Node.js `>= 20`、Python `>= 3.10`、PostgreSQL `>= 15`。
+**环境要求**：Node.js `>= 20`、Python `>= 3.11`、PostgreSQL `>= 15`。
 
 ```bash
 cp .env.example .env
