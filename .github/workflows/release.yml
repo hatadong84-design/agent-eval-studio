@@ -48,6 +48,7 @@ jobs:
           python -m venv /tmp/aes-release-smoke
           /tmp/aes-release-smoke/bin/pip install dist/*.whl
           cd /tmp
+          /tmp/aes-release-smoke/bin/python -c "import agent_eval; print(agent_eval.__version__)"
           /tmp/aes-release-smoke/bin/agent-eval eval \
             --dataset builtin:demo \
             --out-html /tmp/release-smoke.html \

@@ -78,7 +78,7 @@ if ([string]::IsNullOrWhiteSpace($env:LLM_API_KEY)) {
 
 $env:PYTHONUTF8 = "1"
 try {
-    python runner/scripts/run_golden_calibration.py `
+    python -m agent_eval.scripts.run_golden_calibration `
         --dataset datasets/agent-eval-calibration-36.jsonl `
         --base-url $baseUrl `
         --models $models `
@@ -101,7 +101,7 @@ try {
 
     Write-Host ""
     Write-Host "正在执行 10 题独立盲测探针 run_judge_probe.py（out-of-sample 检查）..." -ForegroundColor Cyan
-    python runner/scripts/run_judge_probe.py `
+    python -m agent_eval.scripts.run_judge_probe `
         --base-url $baseUrl `
         --judge-model $judge
     if ($LASTEXITCODE -ne 0) {
@@ -110,7 +110,7 @@ try {
 
     Write-Host ""
     Write-Host "正在执行 2x2 离线消融 run_ablation_2x2.py（复用 v0.5.1 旧答案）..." -ForegroundColor Cyan
-    python runner/scripts/run_ablation_2x2.py `
+    python -m agent_eval.scripts.run_ablation_2x2 `
         --base-url $baseUrl `
         --judge-model $judge `
         --live-candidate docs/calibration-summary.json

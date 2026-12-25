@@ -4,7 +4,7 @@
 
 ## Verification Evidence
 
-- [ ] `python -m pytest runner/tests -q` passed (paste fresh output/count)
+- [ ] `python -m pytest tests -q` passed (paste fresh output/count)
 - [ ] `npm test` passed (paste fresh output/count)
 - [ ] `npm run type:check` passed
 - [ ] `npm run check:hygiene` passed (`0 findings`)

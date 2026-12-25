@@ -1,6 +1,6 @@
 -- Agent Eval Studio v0.7.1 — Ready-to-run DuckDB Analytics SQL
 -- Usage: duckdb -c ".read scripts/duckdb/analytics_queries.sql"
--- Prerequisite: python runner/scripts/export_parquet_duckdb.py --input docs/calibration-summary.json --out reports/analytics/calibration.parquet
+-- Prerequisite: python -m agent_eval.scripts.export_parquet_duckdb --input docs/calibration-summary.json --out reports/analytics/calibration.parquet
 
 -- 1. Pass Rate & Strategy Accuracy by Prompt Version x Stratum
 SELECT

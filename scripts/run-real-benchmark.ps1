@@ -58,7 +58,7 @@ $env:EVAL_OUT_DIR = "reports/benchmark"
 $env:PYTHONUTF8 = "1"
 
 try {
-    python runner/scripts/run_benchmark_experiment.py
+    python -m agent_eval.scripts.run_benchmark_experiment
     $reportPath = Resolve-Path "reports/benchmark/benchmark-report.html" -ErrorAction SilentlyContinue
     if ($reportPath) {
         Write-Host ""

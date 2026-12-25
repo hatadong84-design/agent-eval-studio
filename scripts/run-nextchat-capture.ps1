@@ -39,7 +39,7 @@ try {
   if (-not $ready) { throw "NextChat 未能在 30s 内监听 127.0.0.1:3000" }
 
   Write-Host "NextChat 就绪，开始执行 Playwright 10 题只读采证（默认写入 reports/，不覆盖冻结的 docs/ 证据）..."
-  python runner/scripts/capture_nextchat_web.py `
+  python -m agent_eval.scripts.capture_nextchat_web `
     --base-url "http://127.0.0.1:3000" `
     --dataset "datasets/web-third-party-smoke-10.jsonl" `
     --target-model-label $model `

@@ -52,10 +52,10 @@ jobs:
         run: pip install -e ".[dev]"
 
       - name: Ruff lint
-        run: ruff check runner scripts
+        run: ruff check agent_eval tests scripts
 
       - name: Run pytest
-        run: python -m pytest runner/tests -v
+        run: python -m pytest tests -v
 
   wheel-smoke-test:
     name: Wheel Cold-Start Smoke Test
@@ -72,8 +72,14 @@ jobs:
           python -m pip install --upgrade pip build
           python -m build
           python -m venv /tmp/aes-ci-smoke
-          /tmp/aes-ci-smoke/bin/pip install dist/*.whl
+          /tmp/aes-ci-smoke/bin/pip install dist/*.whl pytest
           cd /tmp
+          /tmp/aes-ci-smoke/bin/python -c "import agent_eval; print(agent_eval.__version__)"
+          /tmp/aes-ci-smoke/bin/pytest --help | grep -q -- "--allow-write"
+          /tmp/aes-ci-smoke/bin/pytest --markers | grep -q "agent_write"
+          /tmp/aes-ci-smoke/bin/agent-eval reliability --mode mock --k 2 --out /tmp/rel-smoke.json
+          /tmp/aes-ci-smoke/bin/agent-eval multiturn --mode mock --out /tmp/mt-smoke.json
+          /tmp/aes-ci-smoke/bin/agent-eval calibrate --help >/dev/null
           /tmp/aes-ci-smoke/bin/agent-eval eval \
             --dataset builtin:demo \
             --adapter mock \
@@ -100,7 +106,7 @@ jobs:
           python -m playwright install --with-deps chromium
 
       - name: Run sandbox E2E pytest suite
-        run: python -m pytest runner/tests/test_v100_sandbox_e2e.py -v
+        run: python -m pytest tests/test_v100_sandbox_e2e.py -v
 
       - name: Verify sandbox CLI demo & fault-injection exit codes
         run: |

@@ -1165,7 +1165,7 @@ try {{
             <h3 data-i18n="qsa_t">零 DB / 零 Key 秒看报告</h3>
             <p data-i18n="qsa_d">只要有 Python，跑完打印汇总并自动在浏览器打开 HTML 报告。</p>
           </div>
-          <pre class="cmd-box" id="cmd-a">python runner/run.py eval --dataset datasets/demo-agent.jsonl --adapter mock --open</pre>
+          <pre class="cmd-box" id="cmd-a">agent-eval eval --dataset builtin:demo --adapter mock --open</pre>
         </div>
 
         <div class="qs-card">

@@ -29,18 +29,19 @@ analytics = ["duckdb>=1.1.0"]
 dev = ["pytest>=8.0.0", "ruff>=0.6.0", "build>=1.2.0"]
 
 [project.scripts]
-agent-eval = "runner.run:main"
+agent-eval = "agent_eval.cli:main"
+
+[project.entry-points."pytest11"]
+agent_eval = "agent_eval.pytest_plugin"
 
 [tool.setuptools.packages.find]
-include = ["runner*"]
-exclude = ["runner.tests*"]
-namespaces = true
+include = ["agent_eval*"]
 
 [tool.setuptools.package-data]
-"runner.core" = ["rules/*.yaml"]
-"runner.adapters" = ["presets/*.yaml"]
-"runner.examples" = ["*.jsonl"]
-"runner.sandbox" = ["*.yaml", "*.jsonl", "*.html"]
+"agent_eval.core" = ["rules/*.yaml"]
+"agent_eval.adapters" = ["presets/*.yaml"]
+"agent_eval.examples" = ["*.jsonl"]
+"agent_eval.sandbox" = ["*.yaml", "*.jsonl", "*.html"]
 
 [tool.ruff]
 line-length = 120

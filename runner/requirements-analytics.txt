@@ -1,2 +1,0 @@
-# Optional offline analytics dependency (bundles Parquet read/write; no pyarrow/pandas required)
-duckdb>=1.1.0

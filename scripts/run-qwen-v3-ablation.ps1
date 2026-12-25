@@ -26,7 +26,7 @@ if ([string]::IsNullOrWhiteSpace($env:LLM_API_KEY)) {
 
 $env:PYTHONUTF8 = "1"
 try {
-    python runner/scripts/run_ablation_2x2.py `
+    python -m agent_eval.scripts.run_ablation_2x2 `
         --base-url $baseUrl `
         --same-judge-model $sameJudge `
         --same-judge-only `

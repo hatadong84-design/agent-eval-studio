@@ -61,7 +61,7 @@ agent-eval eval -c ./agent-eval.yaml --allow-write --out-json ./current.json --o
 agent-eval diff ./baseline.json ./current.json --out-md ./diff.md --fail-on-regression
 ```
 
-See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-example.yml) for the copy-paste GitHub Actions gate, and [`examples/third-party-openwebui/`](./examples/third-party-openwebui/README.md) for the unmodified Open WebUI runbook.
+See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-example.yml) for the copy-paste GitHub Actions gate.
 
 ---
 
@@ -127,7 +127,7 @@ See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-
 pip install -e ".[dev]"
 python scripts/check_hygiene.py --no-local-blocklist
 python scripts/verify_claims.py
-python -m pytest runner/tests -q
+python -m pytest tests -q
 ```
 
 ## License

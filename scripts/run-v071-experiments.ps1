@@ -37,19 +37,19 @@ if ([string]::IsNullOrWhiteSpace($env:LLM_API_KEY)) {
 $env:PYTHONUTF8 = "1"
 try {
     if ($mode -in @("1", "4")) {
-        python runner/scripts/run_reliability_passk.py --mode live --base-url $baseUrl --model $targetModel --k 3 --temperature 0.3 --out reports/calibration/reliability-passk-live.json
+        python -m agent_eval.scripts.run_reliability_passk --mode live --base-url $baseUrl --model $targetModel --k 3 --temperature 0.3 --out reports/calibration/reliability-passk-live.json
         if ($LASTEXITCODE -ne 0) {
             throw "可靠性诊断实验失败（exit $LASTEXITCODE），已中断后续步骤。"
         }
     }
     if ($mode -in @("2", "4")) {
-        python runner/scripts/run_multiturn_eval.py --mode live --base-url $baseUrl --model $targetModel --out reports/calibration/multiturn-eval-live.json
+        python -m agent_eval.scripts.run_multiturn_eval --mode live --base-url $baseUrl --model $targetModel --out reports/calibration/multiturn-eval-live.json
         if ($LASTEXITCODE -ne 0) {
             throw "多轮轨迹实验失败（exit $LASTEXITCODE），已中断后续步骤。"
         }
     }
     if ($mode -in @("3", "4")) {
-        python runner/scripts/run_judge_probe.py --dataset datasets/judge-prompt-probe-v4-30.jsonl --base-url $baseUrl --judge-model $judgeModel --repeats 2 --out reports/calibration/judge-probe-v4-30-live.json
+        python -m agent_eval.scripts.run_judge_probe --dataset datasets/judge-prompt-probe-v4-30.jsonl --base-url $baseUrl --judge-model $judgeModel --repeats 2 --out reports/calibration/judge-probe-v4-30-live.json
         if ($LASTEXITCODE -ne 0) {
             throw "30 题探针实验失败（exit $LASTEXITCODE），已中断后续步骤。"
         }

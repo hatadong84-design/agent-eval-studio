@@ -1,0 +1,86 @@
+"""Native pytest11 plugin for Agent Eval Studio (strict fail-closed write guard)."""
+
+from __future__ import annotations
+
+import sys
+import warnings
+
+import pytest
+
+from agent_eval.core.messages import PYTEST_WRITE_GATE_REFUSED
+from agent_eval.sdk import EvalCaseResult, WriteGuardSession, build_sdk_summary, write_sdk_reports
+
+_RESULTS_KEY = pytest.StashKey[list[EvalCaseResult]]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    group = parser.getgroup("agent-eval", "Agent Eval Studio write-safety gates & offline reporting")
+    group.addoption(
+        "--allow-write",
+        action="store_true",
+        default=False,
+        help="Opt in to mutating agent_write tests guarded by the write_guard fixture (fail-closed by default).",
+    )
+    group.addoption(
+        "--allow-python-hooks",
+        action="store_true",
+        default=False,
+        help="Trust and execute local Python hooks during assertions or state checks.",
+    )
+    group.addoption(
+        "--agent-eval-report",
+        action="store",
+        default="",
+        metavar="PATH",
+        help="Write a zero-CDN offline HTML acceptance report at session finish.",
+    )
+    group.addoption(
+        "--agent-eval-json",
+        action="store",
+        default="",
+        metavar="PATH",
+        help="Write a JSON evaluation summary at session finish.",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "agent_write: marks tests that mutate external state and require --allow-write (fail-closed by default).",
+    )
+    config.stash[_RESULTS_KEY] = []
+
+
+@pytest.fixture
+def write_guard(request: pytest.FixtureRequest) -> WriteGuardSession:
+    """Fixture providing a WriteGuardSession bound to pytest CLI flags and session reporting."""
+    config = request.config
+    collector = config.stash.setdefault(_RESULTS_KEY, [])
+
+    def _fail_closed(msg: str) -> None:
+        pytest.fail(PYTEST_WRITE_GATE_REFUSED.format(msg=msg), pytrace=False)
+
+    return WriteGuardSession(
+        allow_write=bool(config.getoption("--allow-write")),
+        allow_python_hooks=bool(config.getoption("--allow-python-hooks")),
+        collector=collector,
+        on_permission_denied=_fail_closed,
+    )
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:  # noqa: ARG001
+    config = session.config
+    out_html = str(config.getoption("--agent-eval-report") or "").strip()
+    out_json = str(config.getoption("--agent-eval-json") or "").strip()
+    if not out_html and not out_json:
+        return
+    collector = config.stash.get(_RESULTS_KEY, [])
+    if not collector:
+        return
+    summary = build_sdk_summary(collector, dataset="pytest", adapter="pytest_write_guard", judge_mode="rule")
+    try:
+        write_sdk_reports(summary, out_html=out_html or None, out_json=out_json or None)
+    except OSError as exc:
+        msg = f"[agent-eval] Failed to write report output ({out_html or out_json}): {type(exc).__name__}: {exc}"
+        warnings.warn(msg, UserWarning, stacklevel=2)
+        print(msg, file=sys.stderr)
