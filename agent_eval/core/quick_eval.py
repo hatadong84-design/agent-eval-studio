@@ -370,6 +370,77 @@ def percentile(values: list[float], pct: float) -> float:
 _percentile = percentile
 
 
+def aggregate_repeat_rows(
+    run_rows: list[dict[str, Any]],
+    *,
+    repeat_k: int,
+    fail_stopped_at: int | None = None,
+) -> dict[str, Any]:
+    """Aggregate repeated runs of one case using strict `pass^k` semantics."""
+    passed_cnt = sum(1 for r in run_rows if r.get("verdict") == "pass")
+    unsup_cnt = sum(1 for r in run_rows if r.get("verdict") == "unsupported")
+    fail_runs = [r for r in run_rows if r.get("verdict") == "fail"]
+    unver_runs = [r for r in run_rows if r.get("verdict") == "unverified"]
+    executed = len(run_rows)
+    pass_at_k = passed_cnt > 0
+    pass_all_k = passed_cnt == repeat_k
+
+    if unver_runs:
+        lead = unver_runs[0]
+        verdict = "unverified"
+        unver_reason = str(lead.get("unverifiedReason") or "needs_human_review")
+        stop_note = (
+            f" [fail-stop after restore failure on run {fail_stopped_at}/{repeat_k}]"
+            if fail_stopped_at is not None
+            else ""
+        )
+        reason = f"pass^{repeat_k} unverified ({passed_cnt}/{executed} passed){stop_note}: {lead.get('reason', '')}"
+    elif pass_all_k:
+        lead = run_rows[-1]
+        verdict = "pass"
+        unver_reason = ""
+        reason = f"pass^{repeat_k} passed: {passed_cnt}/{repeat_k} runs passed"
+    elif unsup_cnt == repeat_k:
+        lead = run_rows[-1]
+        verdict = "unsupported"
+        unver_reason = ""
+        reason = f"pass^{repeat_k} unsupported: {unsup_cnt}/{repeat_k} runs returned unsupported"
+    else:
+        lead = fail_runs[0] if fail_runs else run_rows[-1]
+        verdict = "fail"
+        unver_reason = ""
+        reason = (
+            f"pass^{repeat_k} failed: passed {passed_cnt}/{repeat_k}, "
+            f"failed {len(fail_runs)}/{repeat_k}, unsupported {unsup_cnt}/{repeat_k} ({lead.get('reason', '')})"
+        )
+
+    out: dict[str, Any] = {
+        "seq": lead.get("seq", 1),
+        "question": lead.get("question", ""),
+        "answer": lead.get("answer", ""),
+        "verdict": verdict,
+        "layer": lead.get("layer", ""),
+        "rule": lead.get("rule", ""),
+        "reason": reason,
+        "latencySec": round(sum(float(r.get("latencySec") or 0.0) for r in run_rows), 3),
+        "trace": lead.get("trace") or {},
+        "runs": run_rows,
+        "passAtK": pass_at_k,
+        "passAllK": pass_all_k,
+    }
+    if unver_reason:
+        out["unverifiedReason"] = unver_reason
+    if lead.get("factCheck"):
+        out["factCheck"] = lead["factCheck"]
+    if lead.get("restore"):
+        out["restore"] = lead["restore"]
+    if lead.get("turns"):
+        out["turns"] = lead["turns"]
+    if lead.get("screenshotBase64"):
+        out["screenshotBase64"] = lead["screenshotBase64"]
+    return out
+
+
 def summarize_eval_results(
     results: list[dict[str, Any]],
     *,
@@ -379,6 +450,7 @@ def summarize_eval_results(
     model: str = "",
     judge_mode: str = "rule",
     demo_sample: bool = False,
+    repeat_k: int = 1,
 ) -> dict[str, Any]:
     """Build canonical evaluation summary dict shared by CLI and Python SDK/pytest plugin."""
     latencies = [float(r.get("latencySec") or 0.0) for r in results]
@@ -418,7 +490,7 @@ def summarize_eval_results(
         else ""
     )
 
-    return {
+    summary: dict[str, Any] = {
         "schemaVersion": "1.0",
         "title": title,
         "dataset": dataset,
@@ -444,6 +516,15 @@ def summarize_eval_results(
         "traceCount": trace_count,
         "results": results,
     }
+    has_repeat = repeat_k > 1 or any("passAllK" in r for r in results)
+    if has_repeat and results:
+        total = len(results)
+        pass_at_k_cnt = sum(1 for r in results if r.get("passAtK", r.get("verdict") == "pass"))
+        pass_all_k_cnt = sum(1 for r in results if r.get("passAllK", r.get("verdict") == "pass"))
+        summary["repeatK"] = int(repeat_k)
+        summary["passAtKRate"] = round(pass_at_k_cnt / total, 4)
+        summary["passAllKRate"] = round(pass_all_k_cnt / total, 4)
+    return summary
 
 
 def _capture_screenshot_b64(page: Any) -> str:
@@ -486,6 +567,17 @@ def render_html_report(summary: dict[str, Any]) -> str:
     if summary.get("lowSampleWarning"):
         banners_html += f'<div class="banner banner-info"><strong>Note:</strong> {esc(str(summary["lowSampleWarning"]))}</div>'
 
+    repeat_k = int(summary.get("repeatK") or 1)
+    repeat_kpi_html = ""
+    if repeat_k > 1:
+        p_all = round(float(summary.get("passAllKRate") or 0.0) * 100, 1)
+        p_at = round(float(summary.get("passAtKRate") or 0.0) * 100, 1)
+        repeat_kpi_html = (
+            f'<div class="banner banner-info">'
+            f'<strong>Repeat Reliability (k={repeat_k}):</strong> '
+            f'pass^{repeat_k} = <b>{p_all}%</b> · pass@{repeat_k} = <b>{p_at}%</b>'
+            f'</div>'
+        )
     rows_json = json.dumps(summary.get("results") or [], ensure_ascii=False).replace("</", "<\\/")
 
     return f"""<!DOCTYPE html>
@@ -563,6 +655,7 @@ def render_html_report(summary: dict[str, Any]) -> str:
   </header>
 
   {banners_html}
+  {repeat_kpi_html}
 
   <section class="kpis">
     <div class="kpi">
@@ -663,6 +756,8 @@ function renderRows() {{
 function openModal(seq) {{
   const r = DATA.find(x => Number(x.seq) === seq);
   if (!r) return;
+  const turnsHtml = r.turns && r.turns.length ? `<details class="sec"><summary class="sec-title" style="cursor:pointer">Multi-Turn Transcript (${{r.turns.length}} turn(s))</summary>${{esc(JSON.stringify(r.turns, null, 2))}}</details>` : '';
+  const runsHtml = r.runs && r.runs.length ? `<details class="sec"><summary class="sec-title" style="cursor:pointer">Repeat Runs (${{r.runs.length}} run(s) · pass^k=${{r.passAllK}} · pass@k=${{r.passAtK}})</summary>${{esc(JSON.stringify(r.runs.map(x => ({{run:x.seq, verdict:x.verdict, reason:x.reason, latencySec:x.latencySec, restore:x.restore?.restoreStatus}})), null, 2))}}</details>` : '';
   const fc = r.factCheck && Object.keys(r.factCheck).length ? `<div class="sec"><div class="sec-title">State Readback (fact_check)</div>${{esc(JSON.stringify(r.factCheck, null, 2))}}</div>` : '';
   const rs = r.restore && Object.keys(r.restore).length ? `<div class="sec"><div class="sec-title">Auto-Restore Verification</div>${{esc(JSON.stringify(r.restore, null, 2))}}</div>` : '';
   const tr = r.trace && Object.keys(r.trace).length ? `<div class="sec"><div class="sec-title">Captured Trace</div>${{esc(JSON.stringify(r.trace, null, 2))}}</div>` : '';
@@ -673,7 +768,7 @@ function openModal(seq) {{
     <div class="sec"><div class="sec-title">Prompt</div>${{esc(r.question)}}</div>
     <div class="sec"><div class="sec-title">Agent Answer</div>${{esc(r.answer || '(empty)')}}</div>
     <div class="sec"><div class="sec-title">Verdict Reason (${{esc(r.rule)}} / ${{esc(r.layer)}})</div>${{esc(r.reason)}}</div>
-    ${{fc}}${{rs}}${{tr}}${{shot}}
+    ${{turnsHtml}}${{runsHtml}}${{fc}}${{rs}}${{tr}}${{shot}}
   `;
   document.getElementById('modalBg').classList.add('open');
   document.getElementById('closeBtn').onclick = () => document.getElementById('modalBg').classList.remove('open');
@@ -690,6 +785,23 @@ renderRows();
 """
 
 
+def _normalize_case_turns(case: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_turns = case.get("turns")
+    if isinstance(raw_turns, list) and raw_turns:
+        out: list[dict[str, Any]] = []
+        for t in raw_turns:
+            if isinstance(t, str):
+                out.append({"user": t, "assertions": []})
+            elif isinstance(t, dict):
+                user_msg = str(t.get("user") or t.get("content") or t.get("prompt") or "")
+                asserts = t.get("assertions") if isinstance(t.get("assertions"), list) else []
+                out.append({"user": user_msg, "assertions": asserts})
+        if out:
+            return out
+    q = str(case.get("content") or case.get("question") or case.get("prompt") or "")
+    return [{"user": q, "assertions": []}]
+
+
 def run_quick_eval(
     *,
     dataset_path: str | Path,
@@ -698,6 +810,8 @@ def run_quick_eval(
     model: str = "",
     preset: str = "",
     storage_state_path: str = "",
+    target_spec: Any = "",
+    http_config: dict[str, Any] | None = None,
     headless: bool = True,
     timeout_sec: int = 60,
     out_html: str | Path | None = None,
@@ -706,6 +820,8 @@ def run_quick_eval(
     allow_write: bool = False,
     allow_python_hooks: bool = False,
     state_hooks_spec: dict[str, Any] | None = None,
+    state_hook: StateHook | None = None,
+    repeat: int = 1,
     screenshots: bool = True,
     judge_mode: str = "auto",
     judge_model: str = "",
@@ -713,7 +829,9 @@ def run_quick_eval(
     judge_api_key_env: str = "JUDGE_API_KEY",
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Execute a dataset with WriteGuard, 4-state verdicts, screenshots, and offline HTML/JSON."""
+    """Execute a dataset with WriteGuard, multi-turn assertions, repeat pass^k & offline HTML/JSON."""
+    if repeat < 1:
+        raise ValueError(f"repeat must be >= 1, got {repeat}")
     ds_spec = str(dataset_path)
     if ds_spec == "builtin:demo" and adapter_key != "mock":
         print(
@@ -726,10 +844,14 @@ def run_quick_eval(
     if not cases:
         raise ValueError(f"Dataset is empty: {dataset_path}")
 
-    state_hook: StateHook | None = create_state_hook(
-        state_hooks_spec,
-        allow_python_hooks=allow_python_hooks,
-        base_dir=base_dir,
+    active_state_hook: StateHook | None = (
+        state_hook
+        if state_hook is not None
+        else create_state_hook(
+            state_hooks_spec,
+            allow_python_hooks=allow_python_hooks,
+            base_dir=base_dir,
+        )
     )
     eff_judge_mode, judge_api_key, eff_judge_model = resolve_judge_mode(
         judge_mode,
@@ -738,7 +860,6 @@ def run_quick_eval(
     )
 
     results: list[dict[str, Any]] = []
-    latencies: list[float] = []
     timeout_ms = max(1, int(timeout_sec)) * 1000
 
     adapter = None
@@ -754,10 +875,20 @@ def run_quick_eval(
             if not sp.is_file():
                 raise FileNotFoundError(f"Configured --storage-state file does not exist: {sp}")
             extra["storage_state_path"] = str(sp)
+        if target_spec:
+            extra["target"] = target_spec
+            extra["allow_python_hooks"] = allow_python_hooks
+            if base_dir is not None:
+                extra["base_dir"] = str(base_dir)
+        if http_config is not None:
+            extra["http"] = http_config
         # Global fail-closed `--allow-write` gate BEFORE launching browser or sending any prompt!
-        # (Pure in-memory `mock` adapter skips this since it never mutates external state.)
         enforce_write_gate(cases, allow_write=allow_write)
-        default_url = "http://127.0.0.1:3000" if adapter_key in ("generic_web", "default") else "https://api.openai.com/v1"
+        default_url = (
+            "http://127.0.0.1:3000"
+            if adapter_key in ("generic_web", "default")
+            else ("" if adapter_key == "python_callable" else "https://api.openai.com/v1")
+        )
         adapter = create_adapter(
             AdapterConfig(
                 site_key=adapter_key,
@@ -768,7 +899,7 @@ def run_quick_eval(
         )
         requires_browser = bool(getattr(adapter, "requires_browser", True))
 
-    def _record_case(
+    def _build_case_row(
         case: dict[str, Any],
         seq: int,
         question: str,
@@ -782,7 +913,9 @@ def run_quick_eval(
         assertions: list[dict[str, Any]] | None,
         elapsed_sec: float,
         screenshot_b64: str = "",
-    ) -> None:
+        turns_log: list[dict[str, Any]] | None = None,
+        override_verdict: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         if guard_unverified_reason:
             verdict_obj = {
                 "auto_verdict": "unverified",
@@ -792,6 +925,8 @@ def run_quick_eval(
                 + str(restore_info.get("restoreReason") or fact_check.get("reason") or ""),
                 "unverified_reason": guard_unverified_reason,
             }
+        elif override_verdict is not None:
+            verdict_obj = override_verdict
         else:
             verdict_obj = evaluate_run_rule(
                 question=question,
@@ -806,7 +941,6 @@ def run_quick_eval(
                 allow_python_hooks=allow_python_hooks,
                 base_dir=base_dir,
             )
-            # If hybrid/llm mode is enabled, handle `llm_rubric` or escalate ambiguous cases
             if eff_judge_mode in ("llm", "hybrid"):
                 rubrics = [
                     str(a.get("rubric") or "")
@@ -832,7 +966,6 @@ def run_quick_eval(
                         model=eff_judge_model,
                     )
 
-        # Even if rule returned pass, verify `readback_match` didn't have unconfirmed restore
         row: dict[str, Any] = {
             "seq": seq,
             "question": question,
@@ -852,8 +985,9 @@ def run_quick_eval(
             row["restore"] = restore_info
         if screenshot_b64:
             row["screenshotBase64"] = screenshot_b64
-        latencies.append(elapsed_sec)
-        results.append(row)
+        if turns_log:
+            row["turns"] = turns_log
+        return row
 
     def _extract_assertions(case: dict[str, Any]) -> list[dict[str, Any]] | None:
         fact_spec = case.get("factSpec") if isinstance(case.get("factSpec"), dict) else {}
@@ -861,6 +995,172 @@ def run_quick_eval(
         if not isinstance(assertions, list):
             assertions = fact_spec.get("assertions") if isinstance(fact_spec.get("assertions"), list) else None
         return assertions
+
+    def _exec_turns(page_obj: Any, turns: list[dict[str, Any]], *, take_shot: bool) -> dict[str, Any]:
+        assert adapter is not None
+        reset_fn = getattr(adapter, "reset_conversation", None)
+        if callable(reset_fn):
+            reset_fn()
+        invoke_fn = getattr(adapter, "invoke_turn", None)
+        is_multiturn = len(turns) > 1 or bool(turns[0].get("assertions"))
+        t0 = time.perf_counter()
+        err = ""
+        st = "completed"
+        ans = ""
+        shot = ""
+        merged_tool_calls: list[dict[str, Any]] = []
+        merged_contexts: list[Any] = []
+        merged_queries: list[Any] = []
+        last_trace: dict[str, Any] = {}
+        turns_log: list[dict[str, Any]] = []
+        history: list[dict[str, Any]] = []
+        early_verdict: dict[str, str] | None = None
+
+        for turn_idx, turn_spec in enumerate(turns, start=1):
+            prompt = str(turn_spec.get("user") or "")
+            turn_assertions = turn_spec.get("assertions") or []
+            t_ans = ""
+            t_tr: dict[str, Any] = {}
+            try:
+                if page_obj is None and callable(invoke_fn):
+                    res = invoke_fn(prompt, history=list(history))
+                    t_ans = str(res.get("answer") or "")
+                    t_tr = dict(res.get("trace") or {})
+                    if res.get("error"):
+                        st = "failed"
+                        err = str(res["error"])
+                else:
+                    adapter.send_prompt(page_obj, prompt)
+                    adapter.wait_for_response(page_obj, timeout_ms)
+                    t_ans = adapter.extract_answer(page_obj)
+                    t_tr = adapter.get_last_trace()
+            except TimeoutError as exc:
+                st = "failed"
+                err = str(exc) or "timeout_waiting_for_stable_dom_answer"
+                t_tr = adapter.get_last_trace()
+            except Exception as exc:
+                st = "failed"
+                err = f"{type(exc).__name__}: {exc}"
+                t_tr = adapter.get_last_trace()
+
+            tagged_tcs: list[dict[str, Any]] = []
+            for tc in t_tr.get("toolCalls") or []:
+                if isinstance(tc, dict):
+                    tc_copy = dict(tc)
+                    tc_copy.setdefault("turn", turn_idx)
+                    tagged_tcs.append(tc_copy)
+            merged_tool_calls.extend(tagged_tcs)
+            merged_contexts.extend(t_tr.get("retrievalContexts") or [])
+            merged_queries.extend(t_tr.get("retrievalQueries") or [])
+            last_trace = dict(t_tr)
+            last_trace["toolCalls"] = list(merged_tool_calls)
+            if merged_contexts:
+                last_trace["retrievalContexts"] = list(merged_contexts)
+            if merged_queries:
+                last_trace["retrievalQueries"] = list(merged_queries)
+            ans = t_ans
+            turns_log.append(
+                {
+                    "turn": turn_idx,
+                    "user": prompt,
+                    "assistant": t_ans,
+                    "toolCalls": tagged_tcs,
+                }
+            )
+            history.append({"role": "user", "content": prompt})
+            history.append({"role": "assistant", "content": t_ans})
+
+            if st == "failed":
+                break
+
+            if turn_assertions:
+                t_verdict = evaluate_run_rule(
+                    question=prompt,
+                    answer=t_ans,
+                    status=st,
+                    error=err,
+                    trace=last_trace,
+                    assertions=turn_assertions,
+                    allow_python_hooks=allow_python_hooks,
+                    base_dir=base_dir,
+                )
+                turns_log[-1]["verdict"] = t_verdict["auto_verdict"]
+                if t_verdict["auto_verdict"] in ("fail", "unverified"):
+                    t_verdict["auto_reason"] = f"Turn {turn_idx} assertion failed: {t_verdict['auto_reason']}"
+                    early_verdict = t_verdict
+                    break
+
+        if take_shot and page_obj is not None:
+            shot = _capture_screenshot_b64(page_obj)
+        if is_multiturn:
+            last_trace["turns"] = list(turns_log)
+        return {
+            "answer": ans,
+            "status": st,
+            "error": err,
+            "trace": last_trace,
+            "elapsed": round(time.perf_counter() - t0, 3),
+            "screenshot": shot,
+            "turns": turns_log if is_multiturn else [],
+            "early_verdict": early_verdict,
+        }
+
+    def _run_case_once(case: dict[str, Any], seq: int, page_obj: Any, *, take_shot: bool) -> dict[str, Any]:
+        turns = _normalize_case_turns(case)
+        question = turns[0]["user"] if len(turns) == 1 else " -> ".join(t["user"] for t in turns)
+        assertions = _extract_assertions(case)
+
+        if adapter_key == "mock":
+            ans, tr, fc, elapsed_sec = _mock_agent_response(case)
+            return _build_case_row(
+                case, seq, question, ans, "completed", "", tr, fc, {}, "", assertions, elapsed_sec, "",
+            )
+
+        if is_write_case(case):
+            payload, gres = execute_with_write_guard(
+                case=case,
+                hook=active_state_hook,
+                run_fn=lambda: _exec_turns(page_obj, turns, take_shot=take_shot),
+            )
+            if gres.skipped_before_send or payload is None:
+                return _build_case_row(
+                    case, seq, question, "", "completed", "", {},
+                    gres.fact_check, gres.restore_info, gres.unverified_reason,
+                    assertions, 0.0, "",
+                )
+            return _build_case_row(
+                case, seq, question,
+                payload["answer"], payload["status"], payload["error"], payload["trace"],
+                gres.fact_check, gres.restore_info, gres.unverified_reason,
+                assertions, payload["elapsed"], payload["screenshot"],
+                turns_log=payload["turns"],
+                override_verdict=payload["early_verdict"],
+            )
+
+        payload = _exec_turns(page_obj, turns, take_shot=take_shot)
+        return _build_case_row(
+            case, seq, question,
+            payload["answer"], payload["status"], payload["error"], payload["trace"],
+            {}, {}, "", assertions, payload["elapsed"], payload["screenshot"],
+            turns_log=payload["turns"],
+            override_verdict=payload["early_verdict"],
+        )
+
+    def _run_case_with_repeat(case: dict[str, Any], seq: int, page_obj: Any, *, take_shot: bool) -> dict[str, Any]:
+        if repeat == 1:
+            return _run_case_once(case, seq, page_obj, take_shot=take_shot)
+        run_rows: list[dict[str, Any]] = []
+        fail_stopped_at: int | None = None
+        for r_idx in range(1, repeat + 1):
+            row = _run_case_once(case, seq, page_obj, take_shot=take_shot)
+            run_rows.append(row)
+            rs = row.get("restore")
+            if (isinstance(rs, dict) and rs.get("restoreStatus") == "failed") or (
+                row.get("unverifiedReason") == "write_restore_unconfirmed"
+            ):
+                fail_stopped_at = r_idx
+                break
+        return aggregate_repeat_rows(run_rows, repeat_k=repeat, fail_stopped_at=fail_stopped_at)
 
     if requires_browser:
         assert adapter is not None
@@ -899,125 +1199,14 @@ def run_quick_eval(
 
                 for idx, case in enumerate(cases, start=1):
                     seq = int(case.get("seq") or idx)
-                    question = str(case.get("content") or case.get("question") or case.get("prompt") or "")
-                    assertions = _extract_assertions(case)
-
-                    def _exec_browser() -> dict[str, Any]:
-                        t0 = time.perf_counter()
-                        err = ""
-                        st = "completed"
-                        ans = ""
-                        tr: dict[str, Any] = {}
-                        shot = ""
-                        try:
-                            adapter.send_prompt(page, question)
-                            adapter.wait_for_response(page, timeout_ms)
-                            ans = adapter.extract_answer(page)
-                            tr = adapter.get_last_trace()
-                        except TimeoutError as exc:
-                            st = "failed"
-                            err = str(exc) or "timeout_waiting_for_stable_dom_answer"
-                            tr = adapter.get_last_trace()
-                        except Exception as exc:
-                            st = "failed"
-                            err = f"{type(exc).__name__}: {exc}"
-                            tr = adapter.get_last_trace()
-                        if screenshots:
-                            shot = _capture_screenshot_b64(page)
-                        return {
-                            "answer": ans,
-                            "status": st,
-                            "error": err,
-                            "trace": tr,
-                            "elapsed": round(time.perf_counter() - t0, 3),
-                            "screenshot": shot,
-                        }
-
-                    if is_write_case(case):
-                        payload, gres = execute_with_write_guard(
-                            case=case,
-                            hook=state_hook,
-                            run_fn=_exec_browser,
-                        )
-                        if gres.skipped_before_send or payload is None:
-                            _record_case(
-                                case, seq, question, "", "completed", "", {},
-                                gres.fact_check, gres.restore_info, gres.unverified_reason,
-                                assertions, 0.0, "",
-                            )
-                        else:
-                            _record_case(
-                                case, seq, question,
-                                payload["answer"], payload["status"], payload["error"], payload["trace"],
-                                gres.fact_check, gres.restore_info, gres.unverified_reason,
-                                assertions, payload["elapsed"], payload["screenshot"],
-                            )
-                    else:
-                        payload = _exec_browser()
-                        _record_case(
-                            case, seq, question,
-                            payload["answer"], payload["status"], payload["error"], payload["trace"],
-                            {}, {}, "", assertions, payload["elapsed"], payload["screenshot"],
-                        )
+                    results.append(_run_case_with_repeat(case, seq, page, take_shot=screenshots))
             finally:
                 context.close()
                 browser.close()
     else:
         for idx, case in enumerate(cases, start=1):
             seq = int(case.get("seq") or idx)
-            question = str(case.get("content") or case.get("question") or case.get("prompt") or "")
-            assertions = _extract_assertions(case)
-
-            if adapter_key == "mock":
-                ans, tr, fc, elapsed_sec = _mock_agent_response(case)
-                _record_case(case, seq, question, ans, "completed", "", tr, fc, {}, "", assertions, elapsed_sec, "")
-            else:
-                assert adapter is not None
-
-                def _exec_api() -> dict[str, Any]:
-                    t0 = time.perf_counter()
-                    err = ""
-                    st = "completed"
-                    ans = ""
-                    tr: dict[str, Any] = {}
-                    try:
-                        adapter.send_prompt(None, question)
-                        adapter.wait_for_response(None, timeout_ms)
-                        ans = adapter.extract_answer(None)
-                        tr = adapter.get_last_trace()
-                    except Exception as exc:
-                        st = "failed"
-                        err = f"{type(exc).__name__}: {exc}"
-                    return {
-                        "answer": ans,
-                        "status": st,
-                        "error": err,
-                        "trace": tr,
-                        "elapsed": round(time.perf_counter() - t0, 3),
-                    }
-
-                if is_write_case(case):
-                    payload, gres = execute_with_write_guard(case=case, hook=state_hook, run_fn=_exec_api)
-                    if gres.skipped_before_send or payload is None:
-                        _record_case(
-                            case, seq, question, "", "completed", "", {},
-                            gres.fact_check, gres.restore_info, gres.unverified_reason,
-                            assertions, 0.0, "",
-                        )
-                    else:
-                        _record_case(
-                            case, seq, question,
-                            payload["answer"], payload["status"], payload["error"], payload["trace"],
-                            gres.fact_check, gres.restore_info, gres.unverified_reason,
-                            assertions, payload["elapsed"], "",
-                        )
-                else:
-                    payload = _exec_api()
-                    _record_case(
-                        case, seq, question,
-                        payload["answer"], payload["status"], payload["error"], payload["trace"],
-                        {}, {}, "", assertions, payload["elapsed"], "",
-                    )
+            results.append(_run_case_with_repeat(case, seq, None, take_shot=False))
 
     dataset_label = BUILTIN_DATASETS[ds_spec] if ds_spec in BUILTIN_DATASETS else Path(dataset_path).name
     summary = summarize_eval_results(
@@ -1028,16 +1217,17 @@ def run_quick_eval(
         model=model,
         judge_mode=eff_judge_mode,
         demo_sample=(adapter_key == "mock"),
+        repeat_k=repeat,
     )
 
     if out_json:
         json_path = Path(out_json)
         json_path.parent.mkdir(parents=True, exist_ok=True)
-        json_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        json_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     if out_html:
         html_path = Path(out_html)
         html_path.parent.mkdir(parents=True, exist_ok=True)
-        html_path.write_text(render_html_report(summary), encoding="utf-8")
+        html_path.write_text(render_html_report(summary), encoding="utf-8", newline="\n")
 
     return summary

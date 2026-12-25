@@ -14,7 +14,7 @@ import yaml
 
 ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
-VALID_ADAPTERS = {"mock", "openai_api", "generic_web", "default"}
+VALID_ADAPTERS = {"mock", "openai_api", "generic_web", "python_callable", "http_agent", "default"}
 VALID_JUDGE_MODES = {"auto", "hybrid", "llm", "rule"}
 VALID_VERDICTS = {"fail", "unverified", "unsupported"}
 VALID_HOOK_TYPES = {"http", "command", "python"}
@@ -76,6 +76,8 @@ def default_config() -> dict[str, Any]:
             "model": "",
             "preset": "",
             "storage_state": "",
+            "callable": "",
+            "http": None,
             "headless": True,
             "timeout_sec": 60,
             "screenshots": True,
@@ -97,6 +99,8 @@ def default_config() -> dict[str, Any]:
         "gate": {
             "fail_on": ["fail", "unverified"],
             "min_pass_lower_bound": None,
+            "repeat": 1,
+            "min_pass_all": None,
         },
     }
 
@@ -203,5 +207,18 @@ def load_config(
         if not (0.0 <= lbf <= 1.0):
             raise ConfigError(f"gate.min_pass_lower_bound must be in [0, 1], got {lbf}")
         gate["min_pass_lower_bound"] = lbf
+    rep = int(gate.get("repeat") or 1)
+    if rep < 1:
+        raise ConfigError(f"gate.repeat must be >= 1, got {rep}")
+    gate["repeat"] = rep
+    mpa = gate.get("min_pass_all")
+    if mpa is not None:
+        try:
+            mpaf = float(mpa)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"Invalid gate.min_pass_all {mpa!r}: must be float in [0, 1]") from exc
+        if not (0.0 <= mpaf <= 1.0):
+            raise ConfigError(f"gate.min_pass_all must be in [0, 1], got {mpaf}")
+        gate["min_pass_all"] = mpaf
 
     return merged, base_dir

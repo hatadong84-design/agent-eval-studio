@@ -6,14 +6,18 @@ from typing import Type
 
 from agent_eval.adapters.base import AdapterConfig, SiteAdapter
 from agent_eval.adapters.generic_web import GenericWebAdapter
+from agent_eval.adapters.http_agent import HttpAgentAdapter
 from agent_eval.adapters.mock_demo import MockDemoAdapter
 from agent_eval.adapters.openai_api import OpenAiApiAdapter
+from agent_eval.adapters.python_callable import PythonCallableAdapter
 
 _ADAPTER_REGISTRY: dict[str, Type[SiteAdapter]] = {
     "default": MockDemoAdapter,
     "mock_demo": MockDemoAdapter,
     "generic_web": GenericWebAdapter,
     "openai_api": OpenAiApiAdapter,
+    "python_callable": PythonCallableAdapter,
+    "http_agent": HttpAgentAdapter,
 }
 
 
@@ -43,6 +47,8 @@ __all__ = [
     "MockDemoAdapter",
     "GenericWebAdapter",
     "OpenAiApiAdapter",
+    "PythonCallableAdapter",
+    "HttpAgentAdapter",
     "register_adapter",
     "list_registered_adapters",
     "create_adapter",

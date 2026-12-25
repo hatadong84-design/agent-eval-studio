@@ -68,7 +68,8 @@ def main() -> int:
     p_eval = sub.add_parser("eval", help="Evaluate an agent dataset with WriteGuard & 4-state anti-false-green gates")
     p_eval.add_argument("-c", "--config", dest="config", default="", help="Path to agent-eval.yaml")
     p_eval.add_argument("--dataset", default="", help="JSONL/YAML path or builtin:demo | builtin:web-smoke | builtin:order-sandbox")
-    p_eval.add_argument("--adapter", default="", help="mock | openai_api | generic_web")
+    p_eval.add_argument("--adapter", default="", help="mock | openai_api | generic_web | python_callable | http_agent")
+    p_eval.add_argument("--target", default="", help="Callable target for python_callable (module:func or file.py:func)")
     p_eval.add_argument("--base-url", default="")
     p_eval.add_argument("--model", default="")
     p_eval.add_argument("--preset", "--config-profile", dest="preset", default="", help="Preset name or site-profile YAML path")
@@ -87,6 +88,8 @@ def main() -> int:
     p_eval.add_argument("--open", dest="open_browser", action="store_true", help="Open HTML report in browser")
     p_eval.add_argument("--fail-on", default="", help="Comma-separated blocking verdicts (default: fail,unverified)")
     p_eval.add_argument("--fail-on-error", action="store_true", help="Alias for --fail-on fail,unverified")
+    p_eval.add_argument("--repeat", type=int, default=0, help="Repeat each case k times (pass^k gate; default 1 or gate.repeat)")
+    p_eval.add_argument("--min-pass-all", type=float, default=None, help="Fail (exit 1) if passAllKRate (pass^k) < threshold")
     p_eval.add_argument("--min-pass-lower-bound", type=float, default=None, help="Fail (exit 1) if wilson95.low < threshold")
 
     # --- inspect ---
@@ -265,6 +268,13 @@ def main() -> int:
                 if args.fail_on
                 else (["fail", "unverified"] if args.fail_on_error else list(cfg["gate"]["fail_on"]))
             )
+            target_spec = args.target or target.get("callable") or ""
+            repeat = args.repeat if args.repeat > 0 else int(cfg["gate"].get("repeat") or 1)
+            min_pass_all = (
+                args.min_pass_all
+                if args.min_pass_all is not None
+                else cfg["gate"].get("min_pass_all")
+            )
             min_lb = (
                 args.min_pass_lower_bound
                 if args.min_pass_lower_bound is not None
@@ -278,6 +288,8 @@ def main() -> int:
                 model=model,
                 preset=preset,
                 storage_state_path=storage_state,
+                target_spec=target_spec,
+                http_config=target.get("http"),
                 headless=headless,
                 timeout_sec=timeout_sec,
                 title=title,
@@ -286,6 +298,7 @@ def main() -> int:
                 allow_write=allow_write,
                 allow_python_hooks=args.allow_python_hooks,
                 state_hooks_spec=(cfg.get("state") or {}).get("hooks"),
+                repeat=repeat,
                 screenshots=screenshots,
                 judge_mode=judge_mode,
                 judge_model=str(judge_cfg.get("model") or ""),
@@ -329,6 +342,12 @@ def main() -> int:
                 f"unsupported={summary['unsupported']} | unverified={summary['unverified']}"
             )
             print(f"  passRateDecided: {rate}%  (Wilson 95% CI: [{low}%, {high}%], decided N={summary['decided']})")
+            if int(summary.get("repeatK") or 1) > 1:
+                rk = int(summary["repeatK"])
+                print(
+                    f"  Repeat (k={rk}): pass^{rk}={round(float(summary.get('passAllKRate') or 0.0) * 100, 1)}% | "
+                    f"pass@{rk}={round(float(summary.get('passAtKRate') or 0.0) * 100, 1)}%"
+                )
             print(
                 f"  Latency: median={summary['medianSec']}s / P90={summary['p90Sec']}s | "
                 f"restores_confirmed={summary['restoreConfirmedCount']}"
@@ -375,6 +394,10 @@ def main() -> int:
             decided = int(summary.get("decided") or 0)
             low_val = float((summary.get("wilson95") or {}).get("low") or 0.0)
             if decided == 0 or low_val < float(min_lb):
+                return EXIT_GATE_FAILED
+        if min_pass_all is not None:
+            p_all = float(summary.get("passAllKRate") if summary.get("passAllKRate") is not None else summary.get("passRateDecided") or 0.0)
+            if p_all < float(min_pass_all):
                 return EXIT_GATE_FAILED
         return EXIT_OK
 

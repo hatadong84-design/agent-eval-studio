@@ -90,7 +90,7 @@ def compute_diff(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str,
     b_p90 = float(baseline.get("p90Sec") or 0.0)
     c_p90 = float(current.get("p90Sec") or 0.0)
 
-    return {
+    out: dict[str, Any] = {
         "hasRegressions": len(regressions) > 0,
         "regressionCount": len(regressions),
         "fixCount": len(fixes),
@@ -109,6 +109,17 @@ def compute_diff(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str,
         "regressions": regressions,
         "fixes": fixes,
     }
+    if baseline.get("passAllKRate") is not None or current.get("passAllKRate") is not None:
+        b_pk = float(baseline.get("passAllKRate") or 0.0)
+        c_pk = float(current.get("passAllKRate") or 0.0)
+        k_val = int(current.get("repeatK") or baseline.get("repeatK") or 1)
+        out["passAllKRate"] = {
+            "k": k_val,
+            "baseline": round(b_pk, 4),
+            "current": round(c_pk, 4),
+            "deltaPct": round((c_pk - b_pk) * 100.0, 2),
+        }
+    return out
 
 
 def render_diff_markdown(diff: dict[str, Any]) -> str:
@@ -122,10 +133,19 @@ def render_diff_markdown(diff: dict[str, Any]) -> str:
         "| Metric | Baseline | Current | Delta |",
         "| :--- | :---: | :---: | :---: |",
         f"| `passRateDecided` | {pr['baseline'] * 100:.1f}% {pr['baselineCI95']} | {pr['current'] * 100:.1f}% {pr['currentCI95']} | {pr['deltaPct']:+.1f} pp |",
-        f"| `unverified` | {unv['baseline']} | {unv['current']} | {unv['delta']:+d} |",
-        f"| P90 Latency | {p90['baseline']:.2f}s | {p90['current']:.2f}s | {p90['delta']:+.2f}s |",
-        "",
     ]
+    if diff.get("passAllKRate"):
+        pk = diff["passAllKRate"]
+        lines.append(
+            f"| `pass^{pk['k']}` (`passAllK`) | {pk['baseline'] * 100:.1f}% | {pk['current'] * 100:.1f}% | {pk['deltaPct']:+.1f} pp |"
+        )
+    lines.extend(
+        [
+            f"| `unverified` | {unv['baseline']} | {unv['current']} | {unv['delta']:+d} |",
+            f"| P90 Latency | {p90['baseline']:.2f}s | {p90['current']:.2f}s | {p90['delta']:+.2f}s |",
+            "",
+        ]
+    )
     if diff["regressions"]:
         lines.append(f"### Regressions ({len(diff['regressions'])})")
         lines.append("")

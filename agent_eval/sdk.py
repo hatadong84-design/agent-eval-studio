@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from agent_eval.core.judge import evaluate_run_rule
 from agent_eval.core.messages import WRITE_SDK_GATE_REFUSED
-from agent_eval.core.quick_eval import render_html_report, summarize_eval_results
+from agent_eval.core.quick_eval import aggregate_repeat_rows, render_html_report, summarize_eval_results
 from agent_eval.core.state_hooks import StateHook
 from agent_eval.core.write_guard import WritePermissionError, execute_with_write_guard
 
@@ -409,67 +409,24 @@ class WriteGuardSession:
         if repeat == 1:
             final = run_results[0]
         else:
-            passed_cnt = sum(1 for r in run_results if r.verdict == "pass")
-            unsup_cnt = sum(1 for r in run_results if r.verdict == "unsupported")
-            fail_runs = [r for r in run_results if r.verdict == "fail"]
-            unver_runs = [r for r in run_results if r.verdict == "unverified"]
-            executed = len(run_results)
-            pass_at_k = passed_cnt > 0
-            pass_all_k = passed_cnt == repeat
-
-            if unver_runs:
-                lead = unver_runs[0]
-                verdict = "unverified"
-                layer = lead.layer
-                rule = lead.rule
-                unver_reason = lead.unverified_reason or "needs_human_review"
-                stop_note = (
-                    f" [fail-stop after restore failure on run {fail_stopped_at}/{repeat}]"
-                    if fail_stopped_at is not None
-                    else ""
-                )
-                reason = f"pass^{repeat} unverified ({passed_cnt}/{executed} passed){stop_note}: {lead.reason}"
-            elif pass_all_k:
-                lead = run_results[-1]
-                verdict = "pass"
-                layer = lead.layer
-                rule = lead.rule
-                unver_reason = ""
-                reason = f"pass^{repeat} passed: {passed_cnt}/{repeat} runs passed"
-            elif unsup_cnt == repeat:
-                lead = run_results[-1]
-                verdict = "unsupported"
-                layer = lead.layer
-                rule = lead.rule
-                unver_reason = ""
-                reason = f"pass^{repeat} unsupported: {unsup_cnt}/{repeat} runs returned unsupported"
-            else:
-                lead = fail_runs[0] if fail_runs else run_results[-1]
-                verdict = "fail"
-                layer = lead.layer
-                rule = lead.rule
-                unver_reason = ""
-                reason = (
-                    f"pass^{repeat} failed: passed {passed_cnt}/{repeat}, "
-                    f"failed {len(fail_runs)}/{repeat}, unsupported {unsup_cnt}/{repeat} ({lead.reason})"
-                )
-
+            run_rows = [r.to_report_row(seq=i) for i, r in enumerate(run_results, start=1)]
+            agg = aggregate_repeat_rows(run_rows, repeat_k=repeat, fail_stopped_at=fail_stopped_at)
             final = EvalCaseResult(
                 seq=next_seq,
                 question=q_label,
-                answer=lead.answer,
-                verdict=verdict,
-                layer=layer,
-                rule=rule,
-                reason=reason,
-                unverified_reason=unver_reason,
-                latency_sec=round(sum(r.latency_sec for r in run_results), 3),
-                fact_check=lead.fact_check,
-                restore=lead.restore,
-                trace=lead.trace,
-                runs=[r.to_report_row(seq=i) for i, r in enumerate(run_results, start=1)],
-                pass_at_k=pass_at_k,
-                pass_all_k=pass_all_k,
+                answer=str(agg.get("answer") or ""),
+                verdict=str(agg["verdict"]),
+                layer=str(agg["layer"]),
+                rule=str(agg["rule"]),
+                reason=str(agg["reason"]),
+                unverified_reason=str(agg.get("unverifiedReason") or ""),
+                latency_sec=float(agg["latencySec"]),
+                fact_check=dict(agg.get("factCheck") or {}),
+                restore=dict(agg.get("restore") or {}),
+                trace=dict(agg.get("trace") or {}),
+                runs=run_rows,
+                pass_at_k=bool(agg["passAtK"]),
+                pass_all_k=bool(agg["passAllK"]),
             )
 
         if self.collector is not None:
