@@ -26,22 +26,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v5
         with:
-          node-version: "20"
+          python-version: "3.12"
 
       - name: Verify published calibration gate & structured claims consistency
         run: |
-          node scripts/verify-calibration-gate.mjs --candidate docs/calibration-summary.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind probe --candidate docs/judge-probe-v3.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind probe --candidate docs/judge-probe-v4-30.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind ablation --candidate docs/calibration-ablation-v2x2.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind ablation --candidate docs/calibration-ablation-3x2-qwen-v3.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind reliability --dataset datasets/reliability-passk-10.jsonl --candidate docs/reliability-passk-v071.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind multiturn --dataset datasets/multiturn-trajectory-8.jsonl --candidate docs/multiturn-eval-v071.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind multiturn --dataset datasets/multiturn-trajectory-8.jsonl --candidate docs/multiturn-assertion-v2-replay.json --dry-run
-          node scripts/verify-calibration-gate.mjs --kind web --dataset datasets/web-third-party-smoke-10.jsonl --candidate docs/web-third-party-nextchat-v080.json --dry-run
-          node scripts/verify-claims.mjs
+          python scripts/verify_calibration_gate.py --candidate docs/calibration-summary.json --dry-run
+          python scripts/verify_calibration_gate.py --kind probe --candidate docs/judge-probe-v3.json --dry-run
+          python scripts/verify_calibration_gate.py --kind probe --candidate docs/judge-probe-v4-30.json --dry-run
+          python scripts/verify_calibration_gate.py --kind ablation --candidate docs/calibration-ablation-v2x2.json --dry-run
+          python scripts/verify_calibration_gate.py --kind ablation --candidate docs/calibration-ablation-3x2-qwen-v3.json --dry-run
+          python scripts/verify_calibration_gate.py --kind reliability --dataset datasets/reliability-passk-10.jsonl --candidate docs/reliability-passk-v071.json --dry-run
+          python scripts/verify_calibration_gate.py --kind multiturn --dataset datasets/multiturn-trajectory-8.jsonl --candidate docs/multiturn-eval-v071.json --dry-run
+          python scripts/verify_calibration_gate.py --kind multiturn --dataset datasets/multiturn-trajectory-8.jsonl --candidate docs/multiturn-assertion-v2-replay.json --dry-run
+          python scripts/verify_calibration_gate.py --kind web --dataset datasets/web-third-party-smoke-10.jsonl --candidate docs/web-third-party-nextchat-v080.json --dry-run
+          python scripts/verify_claims.py
 
       - uses: actions/configure-pages@v5
 

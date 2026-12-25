@@ -123,10 +123,10 @@ def _eval_combo(
         seed=42,
     )
     h = cmp["strategies"]["hybrid"]
-    l = cmp["strategies"]["llm"]
+    llm_row = cmp["strategies"]["llm"]
     summary = {
         "llmCalls": hybrid_calls,
-        "llmStrict3Class": f"{l['strictAccuracy']['n']}/{l['strictAccuracy']['N']} ({round(l['strictAccuracy']['rate']*100, 1)}%)",
+        "llmStrict3Class": f"{llm_row['strictAccuracy']['n']}/{llm_row['strictAccuracy']['N']} ({round(llm_row['strictAccuracy']['rate']*100, 1)}%)",
         "hybridStrict3Class": f"{h['strictAccuracy']['n']}/{h['strictAccuracy']['N']} ({round(h['strictAccuracy']['rate']*100, 1)}%)",
         "hybridKappa": h["kappa"],
         "hybridKappaCI": h["kappaCI"],
