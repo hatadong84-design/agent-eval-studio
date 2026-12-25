@@ -1,0 +1,90 @@
+name: Release Package & Assets
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Wheel/SDist & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches pyproject.toml, package.json & structured claims
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python - << 'PY'
+          import json, os, tomllib
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"]
+          assert tag.startswith("v"), f"Tag must start with 'v', got {tag!r}"
+          expected_ver = tag[1:]
+          py_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          pkg_ver = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+          assert py_ver == expected_ver, f"pyproject.toml ({py_ver}) != tag ({expected_ver})"
+          assert pkg_ver == expected_ver, f"package.json ({pkg_ver}) != tag ({expected_ver})"
+          print(f"VERSION PARITY OK: tag={tag}, pyproject={py_ver}, package={pkg_ver}")
+          PY
+          node scripts/verify-claims.mjs
+
+      - name: Build sdist & wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+          ls -lh dist/
+
+      - name: Cold-start wheel smoke test outside repository
+        run: |
+          python -m venv /tmp/aes-release-smoke
+          /tmp/aes-release-smoke/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/aes-release-smoke/bin/agent-eval eval \
+            --dataset builtin:demo \
+            --out-html /tmp/release-smoke.html \
+            --fail-on-error
+          test -s /tmp/release-smoke.html
+
+      - name: Extract changelog notes for tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          ver = os.environ["TAG_NAME"].lstrip("v")
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^##\s+\[{re.escape(ver)}\].*?(?=^##\s+\[|\Z)", text, flags=re.M | re.S)
+          notes = m.group(0).strip() if m else f"Release {os.environ['TAG_NAME']}"
+          Path("/tmp/release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          print(f"EXTRACTED NOTES: {len(notes)} chars")
+          PY
+
+      - name: Create or update GitHub Release and upload dist assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/*.whl dist/*.tar.gz --clobber
+          else
+            gh release create "$TAG_NAME" dist/*.whl dist/*.tar.gz \
+              --title "$TAG_NAME" \
+              --notes-file /tmp/release-notes.md \
+              --latest
+          fi

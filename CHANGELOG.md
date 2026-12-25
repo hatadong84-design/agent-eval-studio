@@ -2,6 +2,19 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [0.8.1] - 2026-12-25 (Cold-Start Open-Source Usability · Unified Browser CLI, Built-In Examples & Automated Release Assets)
+
+### Added
+- **Unified zero-DB browser evaluation (`runner/core/quick_eval.py`, `runner/run.py`, `runner/adapters/generic_web.py`, `runner/adapters/presets/nextchat.yaml`)**: `agent-eval eval` now supports `--adapter generic_web` with `--preset` / `--config`, `--storage-state`, `--headed`, and `--timeout` (single Playwright browser/context per batch, guaranteed `finally` teardown, actionable `PlaywrightMissingError` exit `2` when browser extras are absent). Added pure config-driven `setup_steps` (`goto` same-origin guarded, `fill`, `click`, `wait`, `optional`), `new_chat_confirm_selector`, pre-send `(prev_count, prev_last_text)` baseline waiting with `TimeoutError -> blocked_by_env`, and cached whitelist `GenericWebAdapter.get_last_trace()` (zero raw SSE / headers / cookies / `post_data` leakage).
+- **Bundled wheel examples & single-source preset resolution (`runner/examples/`, `pyproject.toml`)**: packaged `builtin:demo` and `builtin:web-smoke` via `importlib.resources` (verified byte-identical to `datasets/`), single-source preset short names (`nextchat`, `dify`, `open-webui`) with fail-fast errors on typos, and `question` field compatibility in `quick_eval.py`.
+- **Fail-fast SQLite runner protection (`runner/core/executor.py`, `runner/run.py`)**: `runner run` now raises `EmptyCasesError` (exit `2`, no browser launch, no `batches` row) when the `cases` table has zero matching cases, skips launching a browser when `resume` has zero pending cases, and updates `batches.status = 'failed'` + `finished_at` + `progress_file` before re-raising on unhandled exceptions.
+- **Automated release packaging & community templates (`.github/workflows/release.yml`, `CODE_OF_CONDUCT.md`, `.github/PULL_REQUEST_TEMPLATE.md`)**: tag-triggered `v*` workflow verifies tag/version/`verify-claims` parity, builds `.whl`/`.tar.gz`, cold-start smoke-tests the wheel outside the repo (`builtin:demo`), and publishes or updates GitHub Release assets idempotently.
+- **Tests**: expanded to **176 automated tests** (**101 Node + 75 Python**).
+
+### Changed
+- **Thin capture wrapper (`runner/scripts/capture_nextchat_web.py`, `scripts/run-nextchat-capture.ps1`)**: refactored to delegate browser lifecycle, `setup_steps`, baseline waiting, and trace aggregation to `GenericWebAdapter` while preserving the `live_web_capture` JSON schema; default output moved to `reports/web-third-party-nextchat.json` so frozen `docs/web-third-party-nextchat-v080.json` is never overwritten by default.
+- **Quick Start & agent onboarding docs (`README.md`, `README_CN.md`)**: replaced broken `runner run` third-party Web commands with `pip install .` + `agent-eval eval` (`builtin:demo` / `builtin:web-smoke`, verified `nextchat` preset vs reference `dify`/`open-webui` templates, explicit `passed` vs `matched` convention notes, and updated test counts).
+
 ## [0.8.0] - 2026-12-24 (Stage 2 · Open-Source Packaging, HTML Deduplication, MT-06 Replay, DuckDB & Real NextChat Capture)
 
 ### Added

@@ -1270,6 +1270,9 @@ def test_generic_web_adapter_v080_preflight_fixes(tmp_path: Path) -> None:
         def first(self):
             return self
 
+        def nth(self, _idx: int):
+            return self
+
         def evaluate(self, _expr: str):
             return self.tag
 
@@ -1300,6 +1303,8 @@ def test_generic_web_adapter_v080_preflight_fixes(tmp_path: Path) -> None:
                 return _FakeLoc(sel, tag="div", count=1, text="deepseek-v4")
             if "stop-btn" in sel:
                 return _FakeLoc(sel, tag="button", count=1)
+            if "assistant-message" in sel:
+                return _FakeLoc(sel, tag="div", count=1, text="ready reply")
             return _FakeLoc(sel, tag="div", count=0)
 
         def on(self, event: str, handler):
@@ -1321,7 +1326,8 @@ def test_generic_web_adapter_v080_preflight_fixes(tmp_path: Path) -> None:
                     },
                     "chat": {
                         "stop_selector": ".stop-btn",
-                        "idle_wait_ms": 2000,
+                        "idle_wait_ms": 100,
+                        "poll_interval_ms": 50,
                     },
                     "sse": {"url_pattern": "/api/openai/v1/chat/completions"},
                 },

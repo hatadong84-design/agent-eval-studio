@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-eval-studio"
-version = "0.8.0"
+version = "0.8.1"
 description = "Black-box Web AI Agent & OpenAI-compatible API evaluation runner with controlled write-restore and derived release gates."
 readme = "README.md"
 license = { text = "MIT" }
@@ -37,3 +37,4 @@ namespaces = true
 [tool.setuptools.package-data]
 "runner.core" = ["*.yaml"]
 "runner.adapters" = ["presets/*.yaml"]
+"runner.examples" = ["*.jsonl"]

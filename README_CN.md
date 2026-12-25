@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.8.1-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [在线交互体验台](https://hatadong84-design.github.io/agent-eval-studio/) · [架构与权衡](./ARCHITECTURE.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
@@ -100,28 +100,27 @@ flowchart LR
 
 ## 快速上手
 
-### 方式零：双击本地启动器 / 免安装体验台（推荐给下载者）
+### 方式零：零数据库 CLI（`pip install` — 离开仓库目录也能一键跑通）
 
-克隆仓库后直接双击 **`demo-studio.html`**（零安装，内含真实 `DeepSeek-V4.1-Flash` API 实测 vs 参考靶场对比及 2 例 FP / 2 例 FN 校准解析），或运行 **`start.bat`**（Windows）/ **`./start.sh`**（macOS & Linux）：
-
-```bash
-git clone https://github.com/hatadong84-design/agent-eval-studio.git
-cd agent-eval-studio
-# Windows: 双击 start.bat 或 demo-studio.html
-# macOS / Linux: ./start.sh
-```
-
-也可以直接运行零数据库无头 CLI（无需 PostgreSQL / Node / Chromium）：
+仅安装核心 Python 包（仅依赖 `PyYAML`，跑 `mock` / `openai_api` 无需 PostgreSQL、Node 或 Chromium）：
 
 ```bash
-pip install -r runner/requirements.txt
-python runner/run.py eval \
-  --dataset datasets/demo-agent.jsonl \
+# 在克隆目录安装（或直接从 GitHub tag / Release wheel 安装）
+pip install .
+# 或：pip install "git+https://github.com/hatadong84-design/agent-eval-studio.git@v0.8.1"
+
+# 在任意目录直接运行内置 8 题 mock 报告预览（零 API Key）
+agent-eval eval \
+  --dataset builtin:demo \
   --adapter mock \
-  --out-html reports/demo-report.html \
-  --out-json reports/eval-summary.json \
+  --out-html ./demo-report.html \
+  --out-json ./eval-summary.json \
   --fail-on-error
 ```
+
+> 说明：`builtin:demo` 仅用于 `--adapter mock` 报告预览；真实评测 OpenAI API 或第三方网页 Agent 请用 `--dataset builtin:web-smoke`（10 条通用问答/安全拒答/能力边界题）或自有 `.jsonl`/`.yaml` 文件。若需测网页 Agent，额外执行一次：`pip install ".[browser]"`（或 `pip install "agent-eval-studio[browser]"`）与 `python -m playwright install chromium`。
+
+也可以直接双击 **`docs/index.html`**（或根跳转页 `demo-studio.html`）体验零安装 4 屏交互展示台，或运行 `start.bat`（Windows）/ `./start.sh`（macOS & Linux）。
 
 ### 方式一：Docker Compose 一键启动完整控制台（推荐）
 
@@ -156,15 +155,16 @@ npm run dev
 ### 1. 标准 OpenAI-compatible API（`openai_api` — 无头 CLI）
 
 ```bash
-# macOS / Linux
+# 仅需核心安装（pip install .），无需 Playwright
 export BASE_URL="https://api.deepseek.com/v1"
 export LLM_API_KEY="your_api_key"
-python runner/run.py eval \
-  --dataset datasets/demo-agent.jsonl \
+agent-eval eval \
+  --dataset builtin:web-smoke \
   --adapter openai_api \
   --base-url "$BASE_URL" \
   --model deepseek-chat \
-  --out-html reports/live-report.html
+  --out-html ./live-api-report.html \
+  --out-json ./live-api-summary.json
 ```
 
 ```powershell
@@ -172,34 +172,53 @@ python runner/run.py eval \
 powershell -ExecutionPolicy Bypass -File .\scripts\run-real-benchmark.ps1
 ```
 
-### 2. 第三方 Web Agent（`generic_web` — Playwright 执行器 / 控制台）
+### 2. 第三方 Web Agent（`generic_web` — 统一 Playwright 轻量 CLI）
 
-复用内置 `dify.yaml` 或 `open-webui.yaml` 预设模板（注意：`runner eval` 为无头模式，若传入浏览器适配器会明确提示改用 `runner run` 或 Docker Compose）：
+安装浏览器依赖一次（`pip install ".[browser]"` + `python -m playwright install chromium`）后，即可零数据库直连网页 Agent 并直接产出单文件离线 HTML 报告：
+
+- **已真机实测预设**：`--preset nextchat`（已在零修改本地 **NextChat `v2.16.1`** `http://127.0.0.1:3000` 跑通）
+- **参考模板（未在真机实例实测，需按实际部署调校选择器）**：`--preset dify`、`--preset open-webui`，或通过 `--config ./my-site.yaml` 传入自定义配置
 
 ```bash
 # macOS / Linux
-export TEST_SITE_KEY=generic_web
-export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
-python runner/run.py run --batch-id my-batch --db ./reports/batch.db
+agent-eval eval \
+  --dataset builtin:web-smoke \
+  --adapter generic_web \
+  --preset nextchat \
+  --base-url http://127.0.0.1:3000 \
+  --model deepseek-ai/DeepSeek-V4.1-Flash \
+  --timeout 60 \
+  --out-html ./nextchat-report.html \
+  --out-json ./nextchat-summary.json
 ```
 
 ```powershell
 # Windows PowerShell
-$env:TEST_SITE_KEY = "generic_web"
-$env:GENERIC_WEB_ADAPTER_CONFIG = "runner/adapters/presets/dify.yaml"
-python runner/run.py run --batch-id my-batch --db ./reports/batch.db
+agent-eval eval `
+  --dataset builtin:web-smoke `
+  --adapter generic_web `
+  --preset nextchat `
+  --base-url http://127.0.0.1:3000 `
+  --model deepseek-ai/DeepSeek-V4.1-Flash `
+  --timeout 60 `
+  --out-html .\nextchat-report.html `
+  --out-json .\nextchat-summary.json
 ```
+
+> **指标口径说明**：`agent-eval eval` 的 `passed` 统计规则判为 `pass` 的题数（`builtin:web-smoke` 中 W08/W09 属于预期 `unsupported` 的能力边界拒答题，会单独归入 `unsupported`，因此全对跑通显示为 **8 passed + 2 unsupported + 0 failed**）；而 `capture_nextchat_web.py`（`--kind web`）的 `matched` 按 `ruleVerdict == expectedVerdict` 计算，会将 8 题 `pass` + 2 题 `unsupported` 一并记为 **10/10 matched**。
+>
+> **SQLite 批次执行器说明**：`agent-eval run --batch-id ... --db ...` 专用于已导入题目的 SQLite 控制台批次；对空库执行会立即 fail-fast 返回退出码 `2` 并提示改用 `agent-eval eval`。
 
 ---
 
 ## 校验与测试门禁
 
 ```bash
-npm run check:hygiene                                  # 开源脱敏与敏感链接门禁
-npm run type:check                                     # 前后端 TypeScript 类型检查
-npm test                                               # Node 单元测试（88 条）
-python -m pytest runner/tests/test_runner_core.py -v   # Python Runner 测试（28 条）
-node scripts/verify-claims.mjs                         # 结构化数字一致性强门禁
+npm run check:hygiene                 # 开源脱敏与敏感链接门禁
+npm run type:check                    # 前后端 TypeScript 类型检查
+npm test                              # Node 单元测试（101 条）
+python -m pytest runner/tests -q      # Python Runner 测试（75 条）
+node scripts/verify-claims.mjs        # 结构化数字与版本一致性强门禁
 ```
 
 ---
@@ -229,6 +248,7 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.7.1` — 面试高命中能力包（`pass@k/pass^k` 与 10 题可靠性诊断套件、8 题 3 轮轨迹执行器与 5 类步骤级断言、30 题偏见/过度拒答探针与中英文免责编造守卫、零依赖 HTTP+SQLite 外部靶场与 `GenericWebAdapter` `state_hooks`、可选 DuckDB/Parquet 分析 SQL、实验性 OTel GenAI 导出）；三套真实 API 诊断实验已全部执行并公开于 [`docs/v071-diagnostic-report.md`](./docs/v071-diagnostic-report.md)、[`docs/judge-probe-v4-30.json`](./docs/judge-probe-v4-30.json)、[`docs/reliability-passk-v071.json`](./docs/reliability-passk-v071.json) 与 [`docs/multiturn-eval-v071.json`](./docs/multiturn-eval-v071.json)。
 - [x] `v0.7.2` — 阶段一终局封版：双通道定位与全仓版本一致性门禁（`package.json`/README/`CHANGELOG`/`verify-claims`）、公开可核验诊断 JSON 与 7 条 CI/Pages 门禁、`.jsonl` 卫生扫描、Hybrid 裁判 `parseError` 安全回退，以及 `runner/run.py` 统一 CLI 子命令收口（`calibrate` / `ablation` / `probe` / `reliability` / `multiturn` / `export-analytics`）。
 - [x] `v0.8.0` — 可安装 `pyproject.toml`（`agent-eval` CLI，editable 与 wheel 实测通过）、HTML 展示页去重（`docs/index.html` 单源 + `<2KB` 保留参数跳转页）、用轮次级 `tool_not_called` 回放量化更严格两段确认策略在同批真实冻结轨迹上的差异（`6/8 → 5/8`，零模型 / 裁判重跑，第 8 条 CI/Pages 门禁）、DuckDB Parquet 4-SQL 实跑核验、`executor.py` / `GenericWebAdapter` 非阻塞幂等 SSE、`storage_state` 强校验与慢流式轮询防截断加固，以及本机 **NextChat `v2.16.1`** 真第三方只读实机采证（[`docs/web-third-party-nextchat-v080.json`](./docs/web-third-party-nextchat-v080.json)：`10/10 completed`、`10/10 rule-matched`、`0` SSE 错误，第 9 条 `--kind web` 门禁）。
+- [x] `v0.8.1` — 陌生人冷启动开源工具化升级：统一 `agent-eval eval --adapter generic_web --preset <name>` 浏览器评测入口（声明式 `setup_steps` + 同源守卫、发前基线对比与超时走 `blocked_by_env`、白名单缓存 `get_last_trace()`）、wheel 内置 `builtin:demo` / `builtin:web-smoke` 示例集与 `importlib.resources` 解析、旧 `runner run` 空库 fail-fast（退出码 `2`）与异常批次 `failed` 收尾、`release.yml` 自动构建上传 `.whl`/`.tar.gz`、`CODE_OF_CONDUCT.md` / PR 模板及新版 Quick Start。
 
 ---
 

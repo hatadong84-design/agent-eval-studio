@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.8.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.8.1-green.svg)](./CHANGELOG.md)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2563eb.svg)](https://hatadong84-design.github.io/agent-eval-studio/)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Interactive Studio](https://hatadong84-design.github.io/agent-eval-studio/) · [Architecture](./ARCHITECTURE.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
@@ -100,28 +100,27 @@ flowchart LR
 
 ## Quick Start
 
-### Option 0: Double-Click Local Launcher / Zero-Install Demo Studio
+### Option 0: Zero-DB CLI (`pip install` — Works Outside the Repo)
 
-After cloning, double-click **`demo-studio.html`** (zero install, includes a real `DeepSeek-V4.1-Flash` API run vs reference sandbox comparison with 2 FP / 2 FN calibration notes) or launch **`start.bat`** (Windows) / **`./start.sh`** (macOS & Linux):
-
-```bash
-git clone https://github.com/hatadong84-design/agent-eval-studio.git
-cd agent-eval-studio
-# Windows: double-click start.bat (or demo-studio.html)
-# macOS / Linux: ./start.sh
-```
-
-Or run the headless zero-DB CLI directly (no Postgres / Node / Chromium):
+Install only the core Python package (`PyYAML` only — no PostgreSQL, Node, or Chromium required for `mock` / `openai_api`):
 
 ```bash
-pip install -r runner/requirements.txt
-python runner/run.py eval \
-  --dataset datasets/demo-agent.jsonl \
+# Install from a cloned checkout (or directly from a GitHub tag / Release wheel)
+pip install .
+# Or: pip install "git+https://github.com/hatadong84-design/agent-eval-studio.git@v0.8.1"
+
+# Run the built-in 8-case mock preview from ANY directory (zero API key)
+agent-eval eval \
+  --dataset builtin:demo \
   --adapter mock \
-  --out-html reports/demo-report.html \
-  --out-json reports/eval-summary.json \
+  --out-html ./demo-report.html \
+  --out-json ./eval-summary.json \
   --fail-on-error
 ```
+
+> Note: `builtin:demo` is tailored for `--adapter mock` report previews. For live OpenAI API or third-party Web UI runs, use `--dataset builtin:web-smoke` (10 general/safety/boundary cases) or your own `.jsonl`/`.yaml` file. For browser-based Web UI evaluation, install browser extras once: `pip install ".[browser]"` (or `pip install "agent-eval-studio[browser]"`) and `python -m playwright install chromium`.
+
+You can also open **`docs/index.html`** (or root redirect `demo-studio.html`) directly for the zero-install 4-screen interactive showcase, or run `start.bat` (Windows) / `./start.sh` (macOS & Linux).
 
 ### Option 1: Docker Compose Full Console (Recommended)
 
@@ -156,15 +155,16 @@ npm run dev
 ### 1. OpenAI-Compatible API (`openai_api` — Headless CLI)
 
 ```bash
-# macOS / Linux
+# Core install only (`pip install .`) — no Playwright needed
 export BASE_URL="https://api.deepseek.com/v1"
 export LLM_API_KEY="your_api_key"
-python runner/run.py eval \
-  --dataset datasets/demo-agent.jsonl \
+agent-eval eval \
+  --dataset builtin:web-smoke \
   --adapter openai_api \
   --base-url "$BASE_URL" \
   --model deepseek-chat \
-  --out-html reports/live-report.html
+  --out-html ./live-api-report.html \
+  --out-json ./live-api-summary.json
 ```
 
 ```powershell
@@ -172,34 +172,53 @@ python runner/run.py eval \
 powershell -ExecutionPolicy Bypass -File .\scripts\run-real-benchmark.ps1
 ```
 
-### 2. Third-Party Web Agent (`generic_web` — Playwright Console / Runner)
+### 2. Third-Party Web Agent (`generic_web` — Unified Playwright CLI)
 
-Use one of the bundled presets (`dify.yaml` or `open-webui.yaml`) with the Playwright runner or Docker Compose console (`runner eval` is headless-only and will reject browser adapters with a clear hint):
+Install browser extras once (`pip install ".[browser]"` + `python -m playwright install chromium`), then evaluate a third-party Web UI directly with zero database and emit a single-file offline HTML report:
+
+- **Verified preset**: `--preset nextchat` (tested live against unmodified **NextChat `v2.16.1`** on `http://127.0.0.1:3000`)
+- **Reference templates (unverified on live instances; adjust selectors to match your deployment)**: `--preset dify`, `--preset open-webui`, or pass `--config ./my-site.yaml`
 
 ```bash
 # macOS / Linux
-export TEST_SITE_KEY=generic_web
-export GENERIC_WEB_ADAPTER_CONFIG=runner/adapters/presets/dify.yaml
-python runner/run.py run --batch-id my-batch --db ./reports/batch.db
+agent-eval eval \
+  --dataset builtin:web-smoke \
+  --adapter generic_web \
+  --preset nextchat \
+  --base-url http://127.0.0.1:3000 \
+  --model deepseek-ai/DeepSeek-V4.1-Flash \
+  --timeout 60 \
+  --out-html ./nextchat-report.html \
+  --out-json ./nextchat-summary.json
 ```
 
 ```powershell
 # Windows PowerShell
-$env:TEST_SITE_KEY = "generic_web"
-$env:GENERIC_WEB_ADAPTER_CONFIG = "runner/adapters/presets/dify.yaml"
-python runner/run.py run --batch-id my-batch --db ./reports/batch.db
+agent-eval eval `
+  --dataset builtin:web-smoke `
+  --adapter generic_web `
+  --preset nextchat `
+  --base-url http://127.0.0.1:3000 `
+  --model deepseek-ai/DeepSeek-V4.1-Flash `
+  --timeout 60 `
+  --out-html .\nextchat-report.html `
+  --out-json .\nextchat-summary.json
 ```
+
+> **Metric convention note**: In `agent-eval eval`, `passed` counts rule `pass` verdicts (`unsupported` boundary refusals such as W08/W09 in `builtin:web-smoke` are reported separately under `unsupported`, so a clean 10-case `builtin:web-smoke` run shows **8 passed + 2 unsupported + 0 failed**). In `capture_nextchat_web.py` (`--kind web`), `matched` checks `ruleVerdict == expectedVerdict` (counting both the 8 expected `pass` and 2 expected `unsupported` cases, i.e., **10/10 matched**).
+>
+> **SQLite batch runner note**: `agent-eval run --batch-id ... --db ...` is strictly for pre-populated SQLite batches (e.g., driven by the NestJS Web Console). Running it against an empty database fails fast with exit code `2` and points back to `agent-eval eval`.
 
 ---
 
 ## Verification & Quality Gates
 
 ```bash
-npm run check:hygiene                                  # Secret & private-URL hygiene gate
-npm run type:check                                     # TypeScript checks (server & client)
-npm test                                               # Node unit tests (88 cases)
-python -m pytest runner/tests/test_runner_core.py -v   # Python runner tests (28 cases)
-node scripts/verify-claims.mjs                         # Structured claims consistency check
+npm run check:hygiene                 # Secret & private-URL hygiene gate
+npm run type:check                    # TypeScript checks (server & client)
+npm test                              # Node unit tests (101 cases)
+python -m pytest runner/tests -q      # Python runner tests (75 cases)
+node scripts/verify-claims.mjs        # Structured claims & version parity check
 ```
 
 ---
@@ -229,6 +248,7 @@ python runner/scripts/run_benchmark_experiment.py
 - [x] `v0.7.1` — High-impact capability pack (`pass@k/pass^k` & 10-case reliability diagnostics, 8-case 3-turn trajectory runner + 5 step-level assertions, 30-case bias/over-refusal probe + ZH/EN hedged-fabrication guard, zero-dep HTTP+SQLite external target + `GenericWebAdapter` `state_hooks`, optional DuckDB/Parquet analytics SQL, experimental OTel GenAI mapping); live diagnostic runs executed and published in [`docs/v071-diagnostic-report.md`](./docs/v071-diagnostic-report.md), [`docs/judge-probe-v4-30.json`](./docs/judge-probe-v4-30.json), [`docs/reliability-passk-v071.json`](./docs/reliability-passk-v071.json), and [`docs/multiturn-eval-v071.json`](./docs/multiturn-eval-v071.json).
 - [x] `v0.7.2` — Stage 1 final hardening: dual-channel positioning & version parity (`package.json`/README/`CHANGELOG`/`verify-claims`), public auditable diagnostic JSONs + 7-gate CI/Pages enforcement, `.jsonl` hygiene scanning, hybrid `parseError` fallback, and unified `runner/run.py` CLI subcommands (`calibrate`, `ablation`, `probe`, `reliability`, `multiturn`, `export-analytics`).
 - [x] `v0.8.0` — Installable `pyproject.toml` (`agent-eval` CLI, verified editable & wheel), HTML showcase deduplication (`docs/index.html` + `<2KB` query/hash-preserving redirect stubs), turn-scoped `tool_not_called` counterfactual two-step confirmation replay (`6/8 → 5/8`, zero model/judge reruns, 8th CI/Pages gate), DuckDB Parquet 4-SQL verification, `executor.py` / `GenericWebAdapter` non-blocking idempotent SSE, `storage_state`, and slow-stream polling hardening, plus real local **NextChat `v2.16.1`** read-only capture ([`docs/web-third-party-nextchat-v080.json`](./docs/web-third-party-nextchat-v080.json): `10/10 completed`, `10/10 rule-matched`, `0` SSE errors, 9th CI/Pages gate `--kind web`).
+- [x] `v0.8.1` — Cold-start open-source usability release: unified `agent-eval eval --adapter generic_web --preset <name>` browser evaluation (declarative `setup_steps` with same-origin guard, pre-send baseline waiting & timeout-to-`blocked_by_env`, cached whitelist `get_last_trace()`), bundled `builtin:demo` & `builtin:web-smoke` wheel datasets via `importlib.resources`, fail-fast `EmptyCasesError` (exit `2`) & failed-batch cleanup in `runner run`, automated `release.yml` wheel/sdist publishing, `CODE_OF_CONDUCT.md` & PR template, and rewritten Quick Start.
 
 ---
 

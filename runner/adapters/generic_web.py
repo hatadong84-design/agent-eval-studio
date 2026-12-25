@@ -35,7 +35,9 @@ DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
         "effort_selector": 'select[name="reasoning_effort"]',
         "effort_option_selector": "",
         "new_chat_selector": "",
+        "new_chat_confirm_selector": "",
     },
+    "setup_steps": [],
     "chat": {
         "input_selector": "textarea",
         "send_selector": 'button[type="submit"]',
@@ -105,6 +107,10 @@ class GenericWebAdapter(SiteAdapter):
         self._captured_responses: list[Any] = []
         self._response_handler: Any = None
         self._response_page: Any = None
+        self._turn_index: int = 0
+        self._pre_send_count: int = 0
+        self._pre_send_last_text: str = ""
+        self._last_trace: dict[str, Any] = {}
         self.storage_state_path = str(config.extra.get("storage_state_path") or "").strip()
 
     def _validate_hook_url(self, raw_url: str, hooks: dict[str, Any]) -> str:
@@ -338,19 +344,198 @@ class GenericWebAdapter(SiteAdapter):
                         item["value"] = "[REDACTED]"
         return cloned
 
+    def _resolve_same_origin_url(self, raw_target: str) -> str:
+        """Resolve a relative path or hash against `config.base_url`, rejecting cross-origin targets."""
+        base = urllib.parse.urlparse(self.config.base_url)
+        target_str = str(raw_target or "").strip()
+        if not target_str:
+            return self.config.base_url
+        parsed = urllib.parse.urlparse(target_str)
+        if parsed.scheme or parsed.netloc:
+            if parsed.scheme != base.scheme or parsed.netloc.lower() != base.netloc.lower():
+                raise ValueError(
+                    f"setup_steps goto must be same-origin with {self.config.base_url!r}, got {target_str!r}"
+                )
+            return target_str
+        base_clean = self.config.base_url.rstrip("/")
+        if target_str.startswith("/#/"):
+            return f"{base_clean}{target_str}"
+        if target_str.startswith("#"):
+            return f"{base_clean}/{target_str}"
+        if target_str.startswith("/"):
+            return f"{base.scheme}://{base.netloc}{target_str}"
+        return f"{base_clean}/{target_str}"
+
+    def run_setup_steps(self, page: Any, *, model: str = "") -> None:
+        """Execute optional declarative `setup_steps` once after login (pure config-driven)."""
+        steps = self.profile.get("setup_steps")
+        if not isinstance(steps, list) or not steps:
+            return
+        model_val = str(model or self.config.extra.get("model") or "").strip()
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            action = str(step.get("action") or "").strip().lower()
+            optional = bool(step.get("optional", False))
+            if action == "goto":
+                url = self._resolve_same_origin_url(str(step.get("url") or ""))
+                wait_until = str(step.get("wait_until") or "domcontentloaded")
+                page.goto(url, wait_until=wait_until, timeout=min(self.config.timeout_ms, 30_000))
+            elif action == "fill":
+                sel = str(step.get("selector") or "").strip()
+                raw_val = str(step.get("value") or "")
+                if ("{model}" in raw_val or "{targetModelLabel}" in raw_val) and not model_val:
+                    if optional:
+                        continue
+                    raise ValueError("setup_steps fill requires non-empty model value")
+                val = raw_val.replace("{model}", model_val).replace("{targetModelLabel}", model_val)
+                loc = page.locator(sel)
+                if loc.count() == 0:
+                    if optional:
+                        continue
+                    raise RuntimeError(f"setup_steps fill selector not found: {sel}")
+                loc.first.fill(val)
+            elif action == "click":
+                sel = str(step.get("selector") or "").strip()
+                loc = page.locator(sel)
+                if loc.count() == 0:
+                    if optional:
+                        continue
+                    raise RuntimeError(f"setup_steps click selector not found: {sel}")
+                loc.first.click()
+            elif action == "wait":
+                sel = str(step.get("selector") or "").strip()
+                ms = step.get("ms")
+                if sel:
+                    timeout_ms = int(step.get("timeout_ms") or min(self.config.timeout_ms, 20_000))
+                    try:
+                        page.locator(sel).first.wait_for(state="visible", timeout=timeout_ms)
+                    except Exception:
+                        if not optional:
+                            raise
+                elif ms is not None:
+                    page.wait_for_timeout(max(0, int(ms)))
+            else:
+                raise ValueError(f"Unsupported setup_steps action: {action!r}")
+
+    def _safe_extract_last_message(self, page: Any) -> tuple[int, str]:
+        msg_sel = self.profile["chat"]["assistant_message_selector"]
+        loc = page.locator(msg_sel)
+        cnt = loc.count()
+        if cnt <= 0:
+            return 0, ""
+        try:
+            text = str(loc.nth(cnt - 1).inner_text(timeout=1500) or "").strip()
+        except TypeError:
+            text = str(loc.nth(cnt - 1).inner_text() or "").strip()
+        except Exception:
+            text = ""
+        return cnt, text
+
+    def _finalize_captured_trace(self) -> dict[str, Any]:
+        """Drain queued SSE responses once outside event callbacks and cache a safe whitelist trace."""
+        requested_models: list[str] = []
+        for resp in list(self._captured_responses):
+            try:
+                req = getattr(resp, "request", None)
+                post_data = getattr(req, "post_data", None) if req is not None else None
+                if post_data:
+                    m_name = json.loads(post_data).get("model")
+                    if m_name and str(m_name) not in requested_models:
+                        requested_models.append(str(m_name))
+            except Exception:
+                pass
+
+        events, sse_err = self.collect_captured_sse_events()
+        tool_calls: list[dict[str, Any]] = []
+        retrieval_contexts: list[dict[str, Any]] = []
+        retrieval_queries: list[str] = []
+        sse_models_set: set[str] = set()
+        sse_delta_count = 0
+
+        for ev in events:
+            ev_type = str(ev.get("event") or "")
+            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+            if data.get("model"):
+                sse_models_set.add(str(data["model"]))
+            if ev_type == "answer_delta":
+                sse_delta_count += 1
+            elif ev_type == "tool_call":
+                tool_calls.append(
+                    {
+                        "turn": 1,
+                        "callId": str(data.get("callId") or f"call_{len(tool_calls) + 1}"),
+                        "name": str(data.get("name") or "tool"),
+                        "arguments": data.get("arguments") or "",
+                        "status": str(data.get("status") or "ok"),
+                    }
+                )
+            elif ev_type == "kb_search":
+                q_str = str(data.get("query") or "").strip()
+                if q_str:
+                    retrieval_queries.append(q_str)
+                for ctx in data.get("contexts") or []:
+                    if isinstance(ctx, dict):
+                        retrieval_contexts.append(
+                            {
+                                "fileName": str(ctx.get("fileName") or "kb"),
+                                "score": float(ctx.get("score") or 0.0),
+                                "text": str(ctx.get("text") or "")[:300],
+                            }
+                        )
+
+        sse_models = sorted(sse_models_set)
+        self._last_trace = {
+            "version": 1,
+            "evidence": "trace" if (sse_delta_count > 0 or tool_calls or retrieval_contexts) else "blackbox",
+            "endpoint": self.sse_url_pattern(),
+            "modelId": (sse_models[0] if sse_models else (requested_models[0] if requested_models else "")),
+            "toolCalls": tool_calls,
+            "retrievalQueries": retrieval_queries,
+            "retrievalContexts": retrieval_contexts,
+            "sseDeltaCount": sse_delta_count,
+            "sseReadErrors": sse_err,
+            "requestedModels": requested_models,
+            "sseModels": sse_models,
+        }
+        return dict(self._last_trace)
+
+    def get_last_trace(self) -> dict[str, Any]:
+        """Return cached whitelist trace summary from the last completed/timed-out response."""
+        return dict(self._last_trace)
+
     def send_prompt(self, page: Any, prompt: str) -> None:
         controls = self.profile["controls"]
         chat = self.profile["chat"]
-        new_chat = controls.get("new_chat_selector")
-        if new_chat and page.locator(new_chat).count() > 0:
-            page.locator(new_chat).first.click()
+        input_sel = chat["input_selector"]
 
-        page.locator(chat["input_selector"]).first.fill(prompt)
+        new_chat = controls.get("new_chat_selector")
+        new_chat_confirm = controls.get("new_chat_confirm_selector")
+        if self._turn_index > 0 and new_chat and page.locator(new_chat).count() > 0:
+            page.locator(new_chat).first.click()
+            page.wait_for_timeout(400)
+            if page.locator(input_sel).count() == 0 and new_chat_confirm:
+                confirm_loc = page.locator(new_chat_confirm)
+                if confirm_loc.count() > 0:
+                    confirm_loc.first.click()
+                    page.wait_for_timeout(300)
+            try:
+                page.locator(input_sel).first.wait_for(state="visible", timeout=10_000)
+            except Exception:
+                pass
+
+        # Capture pre-send baseline before dispatching the new prompt
+        self._pre_send_count, self._pre_send_last_text = self._safe_extract_last_message(page)
+        self._captured_responses.clear()
+        self._last_trace = {}
+
+        page.locator(input_sel).first.fill(prompt)
         send_sel = chat.get("send_selector")
         if send_sel and page.locator(send_sel).count() > 0:
             page.locator(send_sel).first.click()
         else:
-            page.locator(chat["input_selector"]).first.press("Enter")
+            page.locator(input_sel).first.press("Enter")
+        self._turn_index += 1
 
     def wait_for_response(self, page: Any, timeout_ms: int) -> None:
         chat = self.profile["chat"]
@@ -372,34 +557,40 @@ class GenericWebAdapter(SiteAdapter):
         done_sel = chat.get("done_selector")
         if done_sel:
             page.locator(done_sel).first.wait_for(state="attached", timeout=timeout_ms)
+            self._finalize_captured_trace()
             return
 
-        # Poll the last assistant message text until it remains unchanged for `idle_wait_ms`
-        # (prevents truncating slow streaming replies with a single blind sleep).
-        idle_ms = max(300, int(chat.get("idle_wait_ms") or 3500))
+        # Poll until a NEW assistant message appears (beyond pre-send baseline)
+        # and remains unchanged for `idle_wait_ms` (capped by `timeout_ms`).
+        idle_ms = max(100, int(chat.get("idle_wait_ms") or 3500))
         poll_ms = max(50, int(chat.get("poll_interval_ms") or 300))
         deadline = time.monotonic() + (max(timeout_ms, poll_ms) / 1000.0)
         last_text = ""
         last_change = time.monotonic()
+        saw_new = False
+
         while time.monotonic() < deadline:
-            cur_text = self.extract_answer(page)
-            if cur_text != last_text:
-                last_text = cur_text
-                last_change = time.monotonic()
-            elif cur_text and (time.monotonic() - last_change) * 1000.0 >= idle_ms:
-                return
+            cnt, cur_text = self._safe_extract_last_message(page)
+            if cnt > self._pre_send_count or (cnt > 0 and cur_text and cur_text != self._pre_send_last_text):
+                saw_new = True
+            if saw_new and cur_text:
+                if cur_text != last_text:
+                    last_text = cur_text
+                    last_change = time.monotonic()
+                elif (time.monotonic() - last_change) * 1000.0 >= idle_ms:
+                    self._finalize_captured_trace()
+                    return
             remaining_ms = max(0, int((deadline - time.monotonic()) * 1000.0))
             if remaining_ms <= 0:
                 break
             page.wait_for_timeout(min(poll_ms, remaining_ms))
 
+        self._finalize_captured_trace()
+        raise TimeoutError("timeout_waiting_for_stable_dom_answer")
+
     def extract_answer(self, page: Any) -> str:
-        msg_sel = self.profile["chat"]["assistant_message_selector"]
-        loc = page.locator(msg_sel)
-        count = loc.count()
-        if count == 0:
-            return ""
-        return str(loc.nth(count - 1).inner_text() or "").strip()
+        _cnt, text = self._safe_extract_last_message(page)
+        return text
 
     def parse_sse_event(self, raw_event: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(raw_event, dict):

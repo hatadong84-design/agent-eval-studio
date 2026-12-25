@@ -19,9 +19,9 @@ for candidate in (str(REPO_ROOT), str(RUNNER_DIR)):
 
 from adapters import AdapterConfig, create_adapter  # noqa: E402
 from core.db import open_db  # noqa: E402
-from core.executor import execute_batch  # noqa: E402
+from core.executor import EmptyCasesError, execute_batch  # noqa: E402
 from core.judge import judge_batch_db  # noqa: E402
-from core.quick_eval import run_quick_eval  # noqa: E402
+from core.quick_eval import PlaywrightMissingError, run_quick_eval  # noqa: E402
 
 
 _SCRIPT_SUBCOMMANDS: dict[str, tuple[str, str]] = {
@@ -86,11 +86,15 @@ def main() -> int:
     p_judge.add_argument("--db", required=True)
     p_judge.add_argument("--json", action="store_true")
 
-    p_eval = sub.add_parser("eval", help="Zero-database headless CLI evaluation (mock / openai_api)")
-    p_eval.add_argument("--dataset", required=True)
+    p_eval = sub.add_parser("eval", help="Zero-database CLI evaluation (mock / openai_api / generic_web)")
+    p_eval.add_argument("--dataset", required=True, help="JSONL/YAML path or built-in name (builtin:demo, builtin:web-smoke)")
     p_eval.add_argument("--adapter", default="mock")
     p_eval.add_argument("--base-url", default="")
     p_eval.add_argument("--model", default="")
+    p_eval.add_argument("--preset", "--config", dest="preset", default="", help="Web adapter preset name (nextchat/dify/open-webui) or YAML/JSON path")
+    p_eval.add_argument("--storage-state", dest="storage_state", default="", help="Optional Playwright storage_state JSON path")
+    p_eval.add_argument("--headed", action="store_true", help="Show Chromium window for browser adapters")
+    p_eval.add_argument("--timeout", type=int, default=60, help="Per-case timeout in seconds (default: 60)")
     p_eval.add_argument("--title", default="Agent Eval Studio · Offline Evaluation Report")
     p_eval.add_argument("--out-html", default="")
     p_eval.add_argument("--out-json", default="")
@@ -116,17 +120,21 @@ def main() -> int:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
 
     if args.command in ("run", "resume"):
-        result = execute_batch(
-            batch_id=args.batch_id,
-            db_path=args.db,
-            shots_dir=args.out,
-            progress_file=args.progress_file or None,
-            seqs=_parse_seqs(args.seqs),
-            limit=args.limit,
-            timeout_sec=args.timeout,
-            safety=args.safety,
-            resume=(args.command == "resume"),
-        )
+        try:
+            result = execute_batch(
+                batch_id=args.batch_id,
+                db_path=args.db,
+                shots_dir=args.out,
+                progress_file=args.progress_file or None,
+                seqs=_parse_seqs(args.seqs),
+                limit=args.limit,
+                timeout_sec=args.timeout,
+                safety=args.safety,
+                resume=(args.command == "resume"),
+            )
+        except EmptyCasesError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
         print(json.dumps(result, ensure_ascii=False))
         return 0
 
@@ -140,15 +148,23 @@ def main() -> int:
         return 0
 
     if args.command == "eval":
-        summary = run_quick_eval(
-            dataset_path=args.dataset,
-            adapter_key=args.adapter,
-            base_url=args.base_url,
-            model=args.model,
-            title=args.title,
-            out_html=args.out_html or None,
-            out_json=args.out_json or None,
-        )
+        try:
+            summary = run_quick_eval(
+                dataset_path=args.dataset,
+                adapter_key=args.adapter,
+                base_url=args.base_url,
+                model=args.model,
+                preset=args.preset,
+                storage_state_path=args.storage_state,
+                headless=not args.headed,
+                timeout_sec=args.timeout,
+                title=args.title,
+                out_html=args.out_html or None,
+                out_json=args.out_json or None,
+            )
+        except (PlaywrightMissingError, FileNotFoundError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
         if args.json:
             print(json.dumps(summary, ensure_ascii=False))
         else:

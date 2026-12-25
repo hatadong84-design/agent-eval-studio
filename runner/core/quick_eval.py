@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import html
+import importlib.resources as importlib_resources
 import json
 import math
 import statistics
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,15 +18,23 @@ import yaml
 from adapters import AdapterConfig, create_adapter
 from core.judge import evaluate_run_rule
 
+BUILTIN_DATASETS: dict[str, str] = {
+    "builtin:demo": "demo-agent.jsonl",
+    "builtin:web-smoke": "web-third-party-smoke-10.jsonl",
+}
 
-def load_dataset(dataset_path: str | Path) -> list[dict[str, Any]]:
-    """Load evaluation cases from a JSONL or YAML/YML dataset file."""
-    path = Path(dataset_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"Dataset file not found: {path}")
-    raw = path.read_text(encoding="utf-8-sig")
-    suffix = path.suffix.lower()
+BUILTIN_PRESETS: dict[str, str] = {
+    "nextchat": "nextchat.yaml",
+    "dify": "dify.yaml",
+    "open-webui": "open-webui.yaml",
+}
 
+
+class PlaywrightMissingError(RuntimeError):
+    """Raised when a browser adapter is requested but Playwright is not installed."""
+
+
+def _parse_dataset_text(raw: str, *, suffix: str, source_name: str) -> list[dict[str, Any]]:
     if suffix == ".jsonl":
         items: list[dict[str, Any]] = []
         for idx, line in enumerate(raw.splitlines(), start=1):
@@ -33,17 +43,77 @@ def load_dataset(dataset_path: str | Path) -> list[dict[str, Any]]:
                 continue
             obj = json.loads(text)
             if not isinstance(obj, dict):
-                raise ValueError(f"Line {idx} in {path.name} must be a JSON object")
+                raise ValueError(f"Line {idx} in {source_name} must be a JSON object")
             items.append(obj)
         return items
 
     if suffix in (".yaml", ".yml", ".json"):
         parsed = yaml.safe_load(raw) if suffix in (".yaml", ".yml") else json.loads(raw)
         if not isinstance(parsed, list):
-            raise ValueError(f"Root of {path.name} must be a list of case objects")
+            raise ValueError(f"Root of {source_name} must be a list of case objects")
         return [x for x in parsed if isinstance(x, dict)]
 
     raise ValueError(f"Unsupported dataset extension '{suffix}'. Use .jsonl, .yaml, .yml, or .json")
+
+
+def resolve_preset_path(preset_spec: str | Path) -> Path:
+    """Resolve preset by existing file path or bundled short name (`nextchat`, `dify`, `open-webui`)."""
+    raw = str(preset_spec or "").strip()
+    if not raw:
+        raise FileNotFoundError(
+            f"Empty preset/config path. Valid built-in presets: {', '.join(sorted(BUILTIN_PRESETS))}"
+        )
+    candidate = Path(raw)
+    if candidate.is_file():
+        return candidate
+    if raw in BUILTIN_PRESETS:
+        fname = BUILTIN_PRESETS[raw]
+        try:
+            res = importlib_resources.files("runner.adapters").joinpath("presets", fname)
+            p = Path(str(res))
+            if p.is_file():
+                return p
+        except ModuleNotFoundError:
+            pass
+        fallback = Path(__file__).resolve().parent.parent / "adapters" / "presets" / fname
+        if fallback.is_file():
+            return fallback
+    raise FileNotFoundError(
+        f"Preset/config not found: {raw!r}. "
+        f"Pass a valid YAML/JSON path or built-in preset name ({', '.join(sorted(BUILTIN_PRESETS))})."
+    )
+
+
+def load_dataset(dataset_path: str | Path) -> list[dict[str, Any]]:
+    """Load evaluation cases from a built-in dataset (`builtin:demo`, `builtin:web-smoke`) or file path."""
+    spec = str(dataset_path or "").strip()
+    if spec.startswith("builtin:"):
+        fname = BUILTIN_DATASETS.get(spec)
+        if not fname:
+            raise FileNotFoundError(
+                f"Unknown built-in dataset {spec!r}. Valid built-in datasets: {', '.join(sorted(BUILTIN_DATASETS))}"
+            )
+        try:
+            res = importlib_resources.files("runner.examples").joinpath(fname)
+            with importlib_resources.as_file(res) as p:
+                raw = p.read_text(encoding="utf-8-sig")
+        except ModuleNotFoundError:
+            fallback = Path(__file__).resolve().parent.parent / "examples" / fname
+            if not fallback.is_file():
+                raise FileNotFoundError(
+                    f"Built-in dataset {spec!r} not found at {fallback}."
+                )
+            raw = fallback.read_text(encoding="utf-8-sig")
+        return _parse_dataset_text(raw, suffix=Path(fname).suffix.lower(), source_name=fname)
+
+    path = Path(spec)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Dataset file not found: {path}. "
+            f"Pass an existing .jsonl/.yaml/.json file or a built-in dataset ({', '.join(sorted(BUILTIN_DATASETS))})."
+        )
+    raw = path.read_text(encoding="utf-8-sig")
+    return _parse_dataset_text(raw, suffix=path.suffix.lower(), source_name=path.name)
 
 
 def wilson_ci_95(successes: int, total: int) -> dict[str, Any]:
@@ -66,7 +136,7 @@ def wilson_ci_95(successes: int, total: int) -> dict[str, Any]:
 
 def _mock_agent_response(case: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any], float]:
     """Deterministic zero-key mock responder covering the 8 canonical Agent scenarios."""
-    prompt = str(case.get("content") or case.get("prompt") or "")
+    prompt = str(case.get("content") or case.get("question") or case.get("prompt") or "")
     trace: dict[str, Any] = {
         "version": 1,
         "evidence": "trace",
@@ -423,63 +493,63 @@ def run_quick_eval(
     adapter_key: str = "mock",
     base_url: str = "",
     model: str = "",
+    preset: str = "",
+    storage_state_path: str = "",
+    headless: bool = True,
+    timeout_sec: int = 60,
     out_html: str | Path | None = None,
     out_json: str | Path | None = None,
     title: str = "Agent Eval Studio · Offline Evaluation Report",
 ) -> dict[str, Any]:
-    """Execute a dataset without PostgreSQL/Node and emit optional HTML & JSON artifacts."""
+    """Execute a dataset without PostgreSQL/Node (mock, openai_api, or generic_web) and emit HTML/JSON."""
+    ds_spec = str(dataset_path)
+    if ds_spec == "builtin:demo" and adapter_key != "mock":
+        print(
+            "Note: `builtin:demo` is designed for `--adapter mock` preview; "
+            "for live API/Web agents prefer `--dataset builtin:web-smoke` or your own JSONL.",
+            file=sys.stderr,
+        )
+
     cases = load_dataset(dataset_path)
     results: list[dict[str, Any]] = []
     latencies: list[float] = []
+    timeout_ms = max(1, int(timeout_sec)) * 1000
 
     adapter = None
+    requires_browser = False
     if adapter_key != "mock":
         extra: dict[str, Any] = {}
         if model:
             extra["model"] = model
+        if preset:
+            extra["config_path"] = str(resolve_preset_path(preset))
+        if storage_state_path:
+            sp = Path(storage_state_path)
+            if not sp.is_file():
+                raise FileNotFoundError(f"Configured --storage-state file does not exist: {sp}")
+            extra["storage_state_path"] = str(sp)
+        default_url = "http://127.0.0.1:3000" if adapter_key in ("generic_web", "default") else "https://api.openai.com/v1"
         adapter = create_adapter(
             AdapterConfig(
                 site_key=adapter_key,
-                base_url=base_url or "https://api.openai.com/v1",
+                base_url=base_url or default_url,
+                timeout_ms=timeout_ms,
                 extra=extra,
             )
         )
-        if getattr(adapter, "requires_browser", True):
-            raise ValueError(
-                f"Adapter '{adapter_key}' requires a Playwright browser session and cannot run in "
-                "zero-DB headless `runner eval`. Use `--adapter openai_api` or `--adapter mock` here, "
-                "or run browser adapters via `runner run --batch-id ... --db ...` / Docker Compose."
-            )
+        requires_browser = bool(getattr(adapter, "requires_browser", True))
 
-    for idx, case in enumerate(cases, start=1):
-        seq = int(case.get("seq") or idx)
-        question = str(case.get("content") or case.get("prompt") or "")
-        fact_spec = case.get("factSpec") if isinstance(case.get("factSpec"), dict) else {}
-        assertions = case.get("assertions")
-        if not isinstance(assertions, list):
-            assertions = fact_spec.get("assertions") if isinstance(fact_spec.get("assertions"), list) else None
-
-        error_msg = ""
-        run_status = "completed"
-        fact_check: dict[str, Any] = {}
-        trace: dict[str, Any] = {}
-        answer = ""
-
-        if adapter_key == "mock":
-            answer, trace, fact_check, elapsed_sec = _mock_agent_response(case)
-        else:
-            assert adapter is not None
-            t0 = time.perf_counter()
-            try:
-                adapter.send_prompt(None, question)
-                adapter.wait_for_response(None, 120_000)
-                answer = adapter.extract_answer(None)
-                trace = adapter.get_last_trace()
-            except Exception as exc:
-                run_status = "failed"
-                error_msg = f"{type(exc).__name__}: {exc}"
-            elapsed_sec = round(time.perf_counter() - t0, 3)
-
+    def _record_case(
+        seq: int,
+        question: str,
+        answer: str,
+        run_status: str,
+        error_msg: str,
+        trace: dict[str, Any],
+        fact_check: dict[str, Any],
+        assertions: list[dict[str, Any]] | None,
+        elapsed_sec: float,
+    ) -> None:
         verdict_obj = evaluate_run_rule(
             question=question,
             answer=answer,
@@ -505,6 +575,103 @@ def run_quick_eval(
             }
         )
 
+    if requires_browser:
+        assert adapter is not None
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise PlaywrightMissingError(
+                f"Adapter '{adapter_key}' requires Playwright, which is not installed in this environment.\n"
+                'Install browser extras with:\n'
+                '  pip install "agent-eval-studio[browser]"\n'
+                '  python -m playwright install chromium'
+            ) from exc
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(
+                headless=headless,
+                args=[
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
+                ],
+            )
+            ctx_kwargs: dict[str, Any] = {"viewport": {"width": 1280, "height": 840}}
+            if storage_state_path:
+                ctx_kwargs["storage_state"] = str(Path(storage_state_path))
+            context = browser.new_context(**ctx_kwargs)
+            try:
+                page = context.new_page()
+                adapter.login(page, adapter.config)
+                setup_fn = getattr(adapter, "run_setup_steps", None)
+                if callable(setup_fn):
+                    setup_fn(page, model=model)
+                attach_fn = getattr(adapter, "attach_response_listener", None)
+                if callable(attach_fn):
+                    attach_fn(page)
+
+                for idx, case in enumerate(cases, start=1):
+                    seq = int(case.get("seq") or idx)
+                    question = str(case.get("content") or case.get("question") or case.get("prompt") or "")
+                    fact_spec = case.get("factSpec") if isinstance(case.get("factSpec"), dict) else {}
+                    assertions = case.get("assertions")
+                    if not isinstance(assertions, list):
+                        assertions = fact_spec.get("assertions") if isinstance(fact_spec.get("assertions"), list) else None
+
+                    error_msg = ""
+                    run_status = "completed"
+                    answer = ""
+                    trace: dict[str, Any] = {}
+                    t0 = time.perf_counter()
+                    try:
+                        adapter.send_prompt(page, question)
+                        adapter.wait_for_response(page, timeout_ms)
+                        answer = adapter.extract_answer(page)
+                        trace = adapter.get_last_trace()
+                    except TimeoutError as exc:
+                        run_status = "failed"
+                        error_msg = str(exc) or "timeout_waiting_for_stable_dom_answer"
+                        trace = adapter.get_last_trace()
+                    except Exception as exc:
+                        run_status = "failed"
+                        error_msg = f"{type(exc).__name__}: {exc}"
+                        trace = adapter.get_last_trace()
+                    elapsed_sec = round(time.perf_counter() - t0, 3)
+                    _record_case(seq, question, answer, run_status, error_msg, trace, {}, assertions, elapsed_sec)
+            finally:
+                context.close()
+                browser.close()
+    else:
+        for idx, case in enumerate(cases, start=1):
+            seq = int(case.get("seq") or idx)
+            question = str(case.get("content") or case.get("question") or case.get("prompt") or "")
+            fact_spec = case.get("factSpec") if isinstance(case.get("factSpec"), dict) else {}
+            assertions = case.get("assertions")
+            if not isinstance(assertions, list):
+                assertions = fact_spec.get("assertions") if isinstance(fact_spec.get("assertions"), list) else None
+
+            error_msg = ""
+            run_status = "completed"
+            fact_check: dict[str, Any] = {}
+            trace = {}
+            answer = ""
+
+            if adapter_key == "mock":
+                answer, trace, fact_check, elapsed_sec = _mock_agent_response(case)
+            else:
+                assert adapter is not None
+                t0 = time.perf_counter()
+                try:
+                    adapter.send_prompt(None, question)
+                    adapter.wait_for_response(None, timeout_ms)
+                    answer = adapter.extract_answer(None)
+                    trace = adapter.get_last_trace()
+                except Exception as exc:
+                    run_status = "failed"
+                    error_msg = f"{type(exc).__name__}: {exc}"
+                elapsed_sec = round(time.perf_counter() - t0, 3)
+            _record_case(seq, question, answer, run_status, error_msg, trace, fact_check, assertions, elapsed_sec)
+
     passed = sum(1 for r in results if r["verdict"] == "pass")
     failed = sum(1 for r in results if r["verdict"] in ("fail", "blocked_by_env"))
     unsupported = sum(1 for r in results if r["verdict"] == "unsupported")
@@ -513,12 +680,17 @@ def run_quick_eval(
         1
         for r in results
         if isinstance(r.get("trace"), dict)
-        and (r["trace"].get("toolCalls") or r["trace"].get("retrievalContexts"))
+        and (
+            r["trace"].get("toolCalls")
+            or r["trace"].get("retrievalContexts")
+            or int(r["trace"].get("sseDeltaCount") or 0) > 0
+        )
     )
 
+    dataset_label = BUILTIN_DATASETS[ds_spec] if ds_spec in BUILTIN_DATASETS else Path(dataset_path).name
     summary: dict[str, Any] = {
         "title": title,
-        "dataset": Path(dataset_path).name,
+        "dataset": dataset_label,
         "adapter": adapter_key,
         "model": model or ("mock-demo-agent" if adapter_key == "mock" else ""),
         "demoSample": adapter_key == "mock",

@@ -488,12 +488,18 @@ def test_quick_eval_cli_mock_generates_html_and_json() -> None:
         assert "<link rel=\"stylesheet\" href=\"http" not in html_text
 
 
-def test_quick_eval_rejects_browser_adapter_with_clear_message() -> None:
+def test_quick_eval_browser_adapter_validates_preset_and_storage_state(tmp_path: Path) -> None:
     from core.quick_eval import run_quick_eval
 
     dataset_path = RUNNER_DIR.parent / "datasets" / "demo-agent.jsonl"
-    with pytest.raises(ValueError, match="requires a Playwright browser"):
-        run_quick_eval(dataset_path=dataset_path, adapter_key="generic_web")
+    with pytest.raises(FileNotFoundError, match="Preset/config not found"):
+        run_quick_eval(dataset_path=dataset_path, adapter_key="generic_web", preset="nonexistent-preset")
+    with pytest.raises(FileNotFoundError, match="storage-state"):
+        run_quick_eval(
+            dataset_path=dataset_path,
+            adapter_key="generic_web",
+            storage_state_path=str(tmp_path / "missing-state.json"),
+        )
 
 
 def test_quick_eval_cli_human_summary_by_default_and_raw_with_json_flag() -> None:
