@@ -2,6 +2,19 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.0.0a1] - Unreleased (Pure Python CLI-First Pivot · WriteGuard, 4-State Anti-False-Green, 4 HTTP Protocols & Order Sandbox)
+
+### Added
+- **Universal WriteGuard & State Hooks (`runner/core/state_hooks.py`, `runner/core/write_guard.py`)**: replaced hardcoded `level: int` dimming snapshots with arbitrary JSON dot-path extraction/diffing across `http` (per-op header overrides, `${ENV_VAR}` expansion, mandatory `allowed_hosts`, no-redirect), `command` (`shell=False`, stdout JSON, auto-cleaned `{snapshot_file}`), and `python` (`--allow-python-hooks`) backends; added global fail-closed `--allow-write` gate (exit `2` before sending any prompt).
+- **4-state anti-false-green judge & bilingual assertions (`runner/core/judge.py`, `runner/core/rules/default_rules.yaml`)**: unified `pass | fail | unsupported | unverified` (mapping legacy `blocked_by_env` / `review` into `unverified`), added `json_schema` (zero-dep subset), `python`, `llm_rubric` (`unverified` in `rule-only` mode), bilingual ZH/EN negation handling, black-box evidence guard (`trace_parse_error`, `capture_unsupported`), and `LOW_SAMPLE_CONFIDENCE` / `rule-only` banners.
+- **Multi-protocol HTTP stream parser + `inspect` / `doctor` (`runner/core/stream_parsers.py`, `runner/core/inspector.py`, `runner/core/doctor.py`)**: OpenAI SSE (fragmented `tool_calls` accumulation), Anthropic SSE, Vercel AI SDK v4/v5, OpenAI Responses API SSE, and JSON/NDJSON; WS-only targets refuse YAML draft generation.
+- **Bundled Order/Refund sandbox (`runner/sandbox/`) & PR regression `diff` (`runner/core/diff_report.py`)**: `agent-eval sandbox --demo` (with `--state-mode http|command`, `--inject-fake-green`, `--inject-restore-fail`) and `agent-eval diff --fail-on-regression`.
+- **Pure Python CI/Pages/Release gates**: ported `check_hygiene.py`, `verify_calibration_gate.py`, and `verify_claims.py` (parity-verified before removing `.mjs` scripts).
+
+### Removed
+- Archived and removed the legacy NestJS + PostgreSQL + React 19 fullstack, `Dockerfile`, `docker-compose.yml`, and Node scripts (`archive/fullstack-v0.8.1` branch and `v0.8.1` tag preserved; see [`docs/LEGACY_CONSOLE.md`](./docs/LEGACY_CONSOLE.md)).
+- Migrated IoT/Ops fallback keywords out of default rules to `examples/ops-iot-pack/rules.yaml`.
+
 ## [0.8.1] - 2026-12-25 (Cold-Start Open-Source Usability · Unified Browser CLI, Built-In Examples & Automated Release Assets)
 
 ### Added

@@ -1,0 +1,52 @@
+# Copy this workflow into your repository as `.github/workflows/agent-eval.yml`
+# to run acceptance checks + regression diff gating on every Pull Request.
+
+name: Agent Eval Acceptance Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  eval-and-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Agent Eval Studio
+        run: |
+          pip install "agent-eval-studio[browser]"
+          python -m playwright install chromium
+
+      - name: Run acceptance suite (with verified rollback)
+        env:
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          JUDGE_MODEL: ${{ vars.JUDGE_MODEL }}
+        run: |
+          agent-eval eval \
+            -c ./agent-eval.yaml \
+            --allow-write \
+            --fail-on fail,unverified \
+            --out-json ./current-summary.json \
+            --out-html ./acceptance-report.html
+
+      - name: Regression diff against committed baseline
+        if: always()
+        run: |
+          agent-eval diff \
+            ./eval-baseline.json \
+            ./current-summary.json \
+            --out-md ./diff.md \
+            --fail-on-regression
+          cat ./diff.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload offline HTML acceptance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-eval-report
+          path: ./acceptance-report.html
