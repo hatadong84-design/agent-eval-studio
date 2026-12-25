@@ -475,12 +475,13 @@ def test_quick_eval_browser_adapter_single_session_and_timeout_blocked(monkeypat
     assert lifecycle == {"launch": 1, "new_context": 1, "close_ctx": 1, "close_browser": 1}
     assert len(seen_pages) == 2 and seen_pages[0] is seen_pages[1]
     assert summary["results"][0]["verdict"] == "pass"
-    assert summary["results"][1]["verdict"] == "blocked_by_env"
+    assert summary["results"][1]["verdict"] == "unverified"
     assert out_html.is_file() and out_html.stat().st_size > 1000
 
 
 def test_quick_eval_missing_playwright_returns_actionable_hint(monkeypatch, tmp_path: Path) -> None:
     import builtins
+
     import runner.run as run_mod
 
     real_import = builtins.__import__
@@ -519,8 +520,8 @@ def test_quick_eval_missing_playwright_returns_actionable_hint(monkeypatch, tmp_
 # ---------------------------------------------------------------------------
 
 def test_executor_empty_cases_fail_fast_resume_empty_and_failed_status(monkeypatch, tmp_path: Path) -> None:
-    from core.db import open_db
     import core.executor as ex_mod
+    from core.db import open_db
 
     # 1. Empty cases DB -> EmptyCasesError, NO browser launch, NO batches row
     empty_db = tmp_path / "empty.db"

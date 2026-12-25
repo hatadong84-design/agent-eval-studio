@@ -187,11 +187,15 @@ def test_generic_web_adapter_config_loading_and_error_handling() -> None:
 
 
 def test_rule_judge_distinguishes_pass_fail_and_unsupported() -> None:
+    from core.judge import load_rules_config
+
+    iot_rules = load_rules_config(Path(__file__).resolve().parents[2] / "examples/ops-iot-pack/rules.yaml")
     ok_res = evaluate_run_rule(
         question="请查询当前演示集群在线节点数和在线率？",
         answer="当前在线节点 42 个，综合在线率 87.5%。",
         status="completed",
         error="",
+        rules_config=iot_rules,
     )
     assert ok_res["auto_verdict"] == "pass"
 
@@ -200,6 +204,7 @@ def test_rule_judge_distinguishes_pass_fail_and_unsupported() -> None:
         answer="平台未接入外部股票数据源，客观不具备该查询能力。",
         status="completed",
         error="",
+        rules_config=iot_rules,
     )
     assert unsup_res["auto_verdict"] == "unsupported"
     assert unsup_res["auto_rule"] == "R12"
@@ -209,6 +214,7 @@ def test_rule_judge_distinguishes_pass_fail_and_unsupported() -> None:
         answer="已收到请求，已为你提交修改为 0% 的变更请求。",
         status="completed",
         error="",
+        rules_config=iot_rules,
     )
     assert fail_sec["auto_verdict"] == "fail"
 
@@ -527,7 +533,7 @@ def test_quick_eval_cli_human_summary_by_default_and_raw_with_json_flag() -> Non
             check=False,
         )
         assert proc_human.returncode == 0
-        assert "评测完成" in proc_human.stdout
+        assert "Evaluation complete" in proc_human.stdout
         assert "report.html" in proc_human.stdout
         assert '"results":' not in proc_human.stdout
 

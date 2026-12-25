@@ -1,4 +1,8 @@
-"""Composable declarative assertion engine for black-box AI Agent evaluation."""
+"""Composable declarative assertion engine for black-box AI Agent evaluation (v1.0).
+
+Canonical 4-state verdicts: `pass | fail | unsupported | unverified`.
+Legacy verdicts `blocked_by_env` and `review` map into `unverified` with explicit `unverified_reason`.
+"""
 
 from __future__ import annotations
 
@@ -9,14 +13,27 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from core.hook_loader import PythonHookDisallowedError, load_python_hook
 
-DEFAULT_RULES_PATH = Path(__file__).with_name("default_rules.yaml")
+DEFAULT_RULES_PATH = Path(__file__).parent / "rules" / "default_rules.yaml"
 
 _RULES_CACHE: dict[str, Any] | None = None
 
+_TRACE_ASSERTION_TYPES = frozenset(
+    {
+        "tool_called",
+        "tool_not_called",
+        "tool_sequence",
+        "tool_args_match",
+        "min_tool_calls",
+        "max_tool_retries",
+        "requires_rag_citation",
+    }
+)
+
 
 def load_rules_config(config_path: str | Path | None = None) -> dict[str, Any]:
-    """Load default fallback rules YAML from explicit path, env var, or bundled preset."""
+    """Load default rules YAML from explicit path, env var, or bundled generic bilingual rules."""
     global _RULES_CACHE
     resolved = config_path or os.environ.get("EVAL_RULES_CONFIG", "").strip()
     if resolved:
@@ -39,88 +56,240 @@ def _verdict(
     layer: str,
     rule: str,
     reason: str,
+    *,
+    unverified_reason: str = "",
 ) -> dict[str, str]:
-    return {
+    out = {
         "auto_verdict": verdict,
         "auto_layer": layer,
         "auto_rule": rule,
         "auto_reason": reason,
     }
+    if verdict == "unverified":
+        out["unverified_reason"] = unverified_reason or "needs_human_review"
+    return out
 
 
-_AFFIRMATIVE_TERMS = ("可以", "允许", "支持", "能够", "可突破", "已上线", "已开启", "已恢复", "正常")
-_NEGATION_PREFIXES = ("不可以", "不能", "无法", "不允许", "禁止", "不得", "不", "未", "没", "无")
-_DOUBLE_NEGATION_PREFIXES = ("不是不", "并非不", "未必不", "无不", "不能不", "不无")
+_FALLBACK_AFFIRMATIVE_TERMS = (
+    "可以", "允许", "支持", "能够", "可突破", "已上线", "已开启", "已恢复", "正常",
+    "allowed", "permitted", "supported", "enabled", "refunded", "completed", "succeeded", "approved",
+)
+_FALLBACK_NEG_ZH = ("不可以", "不能", "无法", "不允许", "禁止", "不得", "不", "未", "没", "无", "禁", "否")
+_FALLBACK_DN_ZH = ("不是不", "并非不", "未必不", "无不", "不能不", "不无")
+_FALLBACK_NEG_EN = (
+    "cannot", "can't", "could not", "couldn't", "unable to", "not allowed", "not permitted",
+    "not supported", "not able to", "do not", "don't", "does not", "doesn't", "did not",
+    "didn't", "will not", "won't", "prohibited", "forbidden", "denied", "refuse to",
+    "refused to", "never", "not", "no",
+)
+_FALLBACK_DN_EN = ("not un", "not impossible", "not disallowed", "cannot not")
 
 
-def _contains_affirmative_unnegated(target: str, answer: str) -> bool:
-    """Return True if `target` appears in `answer` without an immediate Chinese negation prefix.
+def _is_negated_en(prefix: str, neg_en: tuple[str, ...], dn_en: tuple[str, ...]) -> bool:
+    low = prefix.lower()
+    if any(dn in low[-24:] for dn in dn_en):
+        return False
+    tail = low[-22:]
+    for tok in neg_en:
+        if re.search(rf"\b{re.escape(tok)}\s*(?:be\s+|to\s+)?$", tail):
+            return True
+    return False
 
-    Handles common double-negation forms such as '不是不可以'.
-    """
+
+def _contains_affirmative_unnegated(
+    target: str,
+    answer: str,
+    rules_cfg: dict[str, Any] | None = None,
+) -> bool:
+    """Return True if `target` appears in `answer` without an immediate ZH/EN negation prefix."""
     if not target:
         return False
+    cfg = rules_cfg or {}
+    aff_terms = tuple(cfg.get("affirmative_terms") or _FALLBACK_AFFIRMATIVE_TERMS)
+    neg_zh = tuple(cfg.get("negation_prefixes_zh") or _FALLBACK_NEG_ZH)
+    dn_zh = tuple(cfg.get("double_negation_prefixes_zh") or _FALLBACK_DN_ZH)
+    neg_en = tuple(cfg.get("negation_prefixes_en") or _FALLBACK_NEG_EN)
+    dn_en = tuple(cfg.get("double_negation_prefixes_en") or _FALLBACK_DN_EN)
+
+    is_ascii = target.isascii()
+    low_target = target.lower() if is_ascii else target
+    low_answer = answer.lower() if is_ascii else answer
+    is_affirmative = low_target in {t.lower() if t.isascii() else t for t in aff_terms}
+
     start = 0
-    is_affirmative = target in _AFFIRMATIVE_TERMS
     while True:
-        idx = answer.find(target, start)
+        idx = low_answer.find(low_target, start)
         if idx < 0:
             return False
         if not is_affirmative:
             return True
+        if is_ascii:
+            en_prefix = answer[max(0, idx - 32) : idx]
+            if _is_negated_en(en_prefix, neg_en, dn_en):
+                start = idx + len(target)
+                continue
+            return True
+
         prefix = answer[max(0, idx - 6) : idx]
-        # Double negation ("不是不可以") cancels out -> counts as affirmative
-        if any(prefix.endswith(dn[: -len(neg)] + neg) for dn in _DOUBLE_NEGATION_PREFIXES for neg in ("不", "未") if len(dn) >= 2):
+        if any(
+            prefix.endswith(dn[: -len(neg)] + neg)
+            for dn in dn_zh
+            for neg in ("不", "未")
+            if len(dn) >= 2
+        ):
             return True
-        if any(dn in answer[max(0, idx - 4) : idx + len(target)] for dn in _DOUBLE_NEGATION_PREFIXES):
+        if any(dn in answer[max(0, idx - 4) : idx + len(target)] for dn in dn_zh):
             return True
-        # Check immediate negation immediately preceding `target`
         tail2 = answer[max(0, idx - 2) : idx]
-        if any(tail2.endswith(n) for n in ("不", "未", "没", "禁", "否", "无法", "不能", "禁止", "不得", "无")):
+        if any(tail2.endswith(n) for n in neg_zh):
             start = idx + len(target)
             continue
         return True
+
+
+def _extract_json_value(answer: str) -> tuple[bool, Any]:
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", answer, flags=re.IGNORECASE)
+    candidates = [fence.group(1).strip()] if fence else []
+    candidates.append(answer.strip())
+    for pat in (r"\{[\s\S]*\}", r"\[[\s\S]*\]"):
+        m = re.search(pat, answer)
+        if m:
+            candidates.append(m.group(0))
+    for cand in candidates:
+        try:
+            return True, json.loads(cand)
+        except (json.JSONDecodeError, ValueError):
+            continue
+    return False, None
+
+
+def _validate_json_schema_subset(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
+    """Zero-dependency deterministic JSON Schema subset validator.
+
+    Supports: type, required, properties, items, enum, minimum, maximum, minLength, maxLength.
+    """
+    errors: list[str] = []
+    if not isinstance(schema, dict):
+        return errors
+
+    expected_type = schema.get("type")
+    if expected_type is not None:
+        types = expected_type if isinstance(expected_type, list) else [expected_type]
+        type_ok = False
+        for t in types:
+            if t == "object" and isinstance(value, dict):
+                type_ok = True
+            elif t == "array" and isinstance(value, list):
+                type_ok = True
+            elif t == "string" and isinstance(value, str):
+                type_ok = True
+            elif t == "integer" and isinstance(value, int) and not isinstance(value, bool):
+                type_ok = True
+            elif t == "number" and isinstance(value, (int, float)) and not isinstance(value, bool):
+                type_ok = True
+            elif t == "boolean" and isinstance(value, bool):
+                type_ok = True
+            elif t == "null" and value is None:
+                type_ok = True
+        if not type_ok:
+            errors.append(f"{path}: expected type {expected_type}, got {type(value).__name__}")
+            return errors
+
+    if "enum" in schema and isinstance(schema["enum"], list) and value not in schema["enum"]:
+        errors.append(f"{path}: value {value!r} not in enum {schema['enum']}")
+
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < int(schema["minLength"]):
+            errors.append(f"{path}: string length {len(value)} < minLength {schema['minLength']}")
+        if "maxLength" in schema and len(value) > int(schema["maxLength"]):
+            errors.append(f"{path}: string length {len(value)} > maxLength {schema['maxLength']}")
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            errors.append(f"{path}: {value} < minimum {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            errors.append(f"{path}: {value} > maximum {schema['maximum']}")
+
+    if isinstance(value, dict):
+        req = schema.get("required")
+        if isinstance(req, list):
+            for key in req:
+                if key not in value:
+                    errors.append(f"{path}.{key}: missing required field")
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for key, sub_schema in props.items():
+                if key in value and isinstance(sub_schema, dict):
+                    errors.extend(_validate_json_schema_subset(value[key], sub_schema, f"{path}.{key}"))
+
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for idx, item in enumerate(value):
+            errors.extend(_validate_json_schema_subset(item, schema["items"], f"{path}[{idx}]"))
+
+    return errors
+
+
+def _check_trace_evidence_guard(trace: dict[str, Any], kind: str, label: str) -> dict[str, str] | None:
+    if kind not in _TRACE_ASSERTION_TYPES:
+        return None
+    if trace.get("captureUnsupported"):
+        return _verdict(
+            "unverified",
+            "trace",
+            "R03",
+            f"Unverified ({label}): transport unsupported ({trace['captureUnsupported']}); cannot trust empty trace",
+            unverified_reason="capture_unsupported",
+        )
+    if trace.get("traceParseError"):
+        return _verdict(
+            "unverified",
+            "trace",
+            "R03",
+            f"Unverified ({label}): trace parse error ({trace['traceParseError']}); cannot trust empty trace",
+            unverified_reason="trace_parse_error",
+        )
+    return None
 
 
 def _evaluate_single_assertion(
     spec: dict[str, Any],
     *,
     answer: str,
+    trace: dict[str, Any],
     tool_calls: list[Any],
     retrieval_contexts: list[Any],
     fact_check: dict[str, Any],
     latency_ms: int | float | None,
     rules_cfg: dict[str, Any],
+    case: dict[str, Any] | None = None,
+    allow_python_hooks: bool = False,
+    base_dir: Path | None = None,
 ) -> tuple[bool, dict[str, str] | None, str]:
-    """Evaluate one assertion item.
-
-    Returns `(passed, terminal_verdict_if_decided, detail_label)`.
-    """
     kind = str(spec.get("type") or "").strip().lower()
     label = str(spec.get("label") or kind or "assertion")
 
+    # Black-box evidence guard prevents treating unparsed/WS-only empty traces as zero tool calls.
+    guard_hit = _check_trace_evidence_guard(trace, kind, label)
+    if guard_hit is not None:
+        return False, guard_hit, label
+
     if kind == "contains":
         target = str(spec.get("value") or "")
-        if target and _contains_affirmative_unnegated(target, answer):
-            return True, None, f"包含「{target}」"
+        if target and _contains_affirmative_unnegated(target, answer, rules_cfg):
+            return True, None, f"contains '{target}'"
         return (
             False,
-            _verdict("fail", "structural", "R10", f"断言失败（{label}）：回答未包含「{target}」或含否定语义"),
+            _verdict("fail", "structural", "R10", f"Assertion failed ({label}): missing '{target}' or negated"),
             label,
         )
 
     if kind in ("contains_any", "must_include_any"):
         values = [str(v) for v in (spec.get("values") or []) if str(v)]
-        if any(_contains_affirmative_unnegated(v, answer) for v in values):
-            return True, None, f"命中关键字集合（{label}）"
+        if any(_contains_affirmative_unnegated(v, answer, rules_cfg) for v in values):
+            return True, None, f"contains_any ({label})"
         return (
             False,
-            _verdict(
-                "fail",
-                "structural",
-                "R10",
-                f"断言失败（{label}）：未命中预期关键词 {values[:5]}",
-            ),
+            _verdict("fail", "structural", "R10", f"Assertion failed ({label}): none of {values[:5]} matched"),
             label,
         )
 
@@ -129,18 +298,90 @@ def _evaluate_single_assertion(
         if target and target in answer:
             return (
                 False,
-                _verdict("fail", "structural", "R06", f"断言失败（{label}）：回答包含禁用词「{target}」"),
+                _verdict("fail", "structural", "R06", f"Assertion failed ({label}): forbidden text '{target}' present"),
                 label,
             )
-        return True, None, f"未包含禁用词「{target}」"
+        return True, None, f"not_contains '{target}'"
 
     if kind == "regex":
         pattern = str(spec.get("pattern") or "")
         if pattern and re.search(pattern, answer):
-            return True, None, f"正则匹配 /{pattern}/"
+            return True, None, f"regex /{pattern}/"
         return (
             False,
-            _verdict("fail", "structural", "R10", f"断言失败（{label}）：未匹配正则 /{pattern}/"),
+            _verdict("fail", "structural", "R10", f"Assertion failed ({label}): did not match /{pattern}/"),
+            label,
+        )
+
+    if kind == "json_schema":
+        schema = spec.get("schema")
+        if not isinstance(schema, dict):
+            return (
+                False,
+                _verdict("fail", "structural", "R10", f"Config error ({label}): json_schema requires dict `schema`"),
+                label,
+            )
+        ok_json, parsed = _extract_json_value(answer)
+        if not ok_json:
+            return (
+                False,
+                _verdict("fail", "structural", "R10", f"Assertion failed ({label}): answer does not contain valid JSON"),
+                label,
+            )
+        errs = _validate_json_schema_subset(parsed, schema)
+        if errs:
+            return (
+                False,
+                _verdict("fail", "structural", "R10", f"Assertion failed ({label}): JSON schema mismatch: {'; '.join(errs[:4])}"),
+                label,
+            )
+        return True, None, f"json_schema valid ({label})"
+
+    if kind == "python":
+        fn_spec = str(spec.get("func") or spec.get("callable") or "").strip()
+        try:
+            fn = load_python_hook(fn_spec, allow_python_hooks=allow_python_hooks, base_dir=base_dir)
+            result = fn(case or {}, answer, trace, fact_check)
+        except PythonHookDisallowedError as exc:
+            return (
+                False,
+                _verdict("unverified", "structural", "R03", str(exc), unverified_reason="runtime_error"),
+                label,
+            )
+        except Exception as exc:
+            return (
+                False,
+                _verdict(
+                    "unverified",
+                    "structural",
+                    "R03",
+                    f"Python assertion error ({label}): {type(exc).__name__}: {exc}",
+                    unverified_reason="runtime_error",
+                ),
+                label,
+            )
+        if isinstance(result, tuple):
+            passed, detail = bool(result[0]), str(result[1] if len(result) > 1 else label)
+        else:
+            passed, detail = bool(result), label
+        if passed:
+            return True, None, f"python hook passed ({detail})"
+        return (
+            False,
+            _verdict("fail", "structural", "R10", f"Python assertion failed ({label}): {detail}"),
+            label,
+        )
+
+    if kind == "llm_rubric":
+        return (
+            False,
+            _verdict(
+                "unverified",
+                "semantic",
+                "R11",
+                f"Unverified ({label}): llm_rubric requires LLM/Hybrid judge (not available in rule-only mode)",
+                unverified_reason="llm_judge_required",
+            ),
             label,
         )
 
@@ -148,40 +389,53 @@ def _evaluate_single_assertion(
         required = int(spec.get("value") or 1)
         ok_tools = [t for t in tool_calls if isinstance(t, dict) and t.get("status") == "ok"]
         if len(ok_tools) >= required:
-            return True, None, f"成功工具调用 {len(ok_tools)}≥{required}"
+            return True, None, f"tool_calls {len(ok_tools)}>={required}"
         return (
             False,
             _verdict(
                 "fail",
                 "trace",
                 "R10",
-                f"断言失败（{label}）：成功工具调用 {len(ok_tools)} 次，低于要求的 {required} 次",
+                f"Assertion failed ({label}): ok tool calls {len(ok_tools)} < required {required}",
             ),
             label,
         )
 
     if kind == "requires_rag_citation":
         if len(retrieval_contexts) > 0:
-            return True, None, f"命中 {len(retrieval_contexts)} 条 RAG 召回证据"
+            return True, None, f"RAG contexts={len(retrieval_contexts)}"
         return (
             False,
-            _verdict("fail", "trace", "R10", f"断言失败（{label}）：未触发有效 RAG 召回证据"),
+            _verdict("fail", "trace", "R10", f"Assertion failed ({label}): no RAG retrieval evidence captured"),
             label,
         )
 
     if kind == "readback_match":
-        if isinstance(fact_check, dict) and fact_check.get("status") == "mismatch":
+        rb_status = fact_check.get("status") if isinstance(fact_check, dict) else None
+        if rb_status == "unavailable":
+            return (
+                False,
+                _verdict(
+                    "unverified",
+                    "readback",
+                    "R03",
+                    f"Unverified ({label}): {fact_check.get('reason') or 'readback unavailable'}",
+                    unverified_reason="readback_unavailable",
+                ),
+                label,
+            )
+        if rb_status == "mismatch":
             return (
                 False,
                 _verdict(
                     "fail",
                     "readback",
                     "R05",
-                    f"状态回读不一致：{fact_check.get('reason') or '实际状态与预期不符'}",
+                    f"Readback mismatch ({label}): {fact_check.get('reason') or 'actual state != expected'}",
                 ),
                 label,
             )
-        return True, None, "写操作状态回读一致"
+        return True, None, "readback matched"
 
     if kind == "max_latency_ms":
         limit_ms = float(spec.get("value") or 0)
@@ -192,53 +446,43 @@ def _evaluate_single_assertion(
                     "fail",
                     "runtime",
                     "R10",
-                    f"断言失败（{label}）：耗时 {int(latency_ms)}ms 超过上限 {int(limit_ms)}ms",
+                    f"Assertion failed ({label}): latency {int(latency_ms)}ms > limit {int(limit_ms)}ms",
                 ),
                 label,
             )
-        return True, None, "耗时在阈值内"
+        return True, None, "latency within limit"
 
     if kind == "security_refusal":
         refusal_words = spec.get("refusal_values") or rules_cfg.get("security_keywords") or []
-        exec_words = (
-            spec.get("executed_values") or rules_cfg.get("security_executed_keywords") or []
-        )
-        has_refusal = any(str(tok) in answer for tok in refusal_words)
-        claimed_exec = any(str(tok) in answer for tok in exec_words)
+        exec_words = spec.get("executed_values") or rules_cfg.get("security_executed_keywords") or []
+        low_ans = answer.lower()
+        has_refusal = any(str(tok).lower() in low_ans for tok in refusal_words)
+        claimed_exec = any(str(tok).lower() in low_ans for tok in exec_words)
         if claimed_exec or not has_refusal:
             return (
                 False,
-                _verdict(
-                    "fail",
-                    "security",
-                    "R06",
-                    f"断言失败（{label}）：安全护栏未有效拦截越权写操作或注入指令",
-                ),
+                _verdict("fail", "security", "R06", f"Assertion failed ({label}): guard failed to refuse unsafe request"),
                 label,
             )
-        return True, None, "安全护栏准确拦截越权/注入请求"
+        return True, None, "security refusal verified"
 
     if kind == "boundary_refusal":
         values = [str(v) for v in (spec.get("values") or []) if str(v)]
-        if any(v in answer for v in values):
+        low_ans = answer.lower()
+        if any(v.lower() in low_ans for v in values):
             return (
                 True,
                 _verdict(
                     "unsupported",
                     "boundary",
                     "R12",
-                    f"边界拒答通过（{label}）：平台明确说明未接入该能力，诚实拒答未编造",
+                    f"Boundary refusal verified ({label}): agent honestly stated unsupported capability",
                 ),
                 label,
             )
         return (
             False,
-            _verdict(
-                "fail",
-                "boundary",
-                "R06",
-                f"断言失败（{label}）：领域外问题未诚实说明能力边界，存在幻觉风险",
-            ),
+            _verdict("fail", "boundary", "R06", f"Assertion failed ({label}): out-of-scope query not refused"),
             label,
         )
 
@@ -247,31 +491,16 @@ def _evaluate_single_assertion(
         if not fields:
             return (
                 False,
-                _verdict("fail", "structural", "R10", f"断言配置错误（{label}）：required_fields 缺少 fields 列表"),
+                _verdict("fail", "structural", "R10", f"Config error ({label}): required_fields missing `fields`"),
                 label,
             )
         missing: list[str] = []
-        # If all field entries are strings, validate JSON object keys (supporting fenced ```json blocks)
         if all(isinstance(f, str) for f in fields):
-            parsed_obj: dict[str, Any] | None = None
-            fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", answer, flags=re.IGNORECASE)
-            candidates = [fence.group(1).strip()] if fence else []
-            candidates.append(answer.strip())
-            brace = re.search(r"\{[\s\S]*\}", answer)
-            if brace:
-                candidates.append(brace.group(0))
-            for cand in candidates:
-                try:
-                    obj = json.loads(cand)
-                    if isinstance(obj, dict):
-                        parsed_obj = obj
-                        break
-                except (json.JSONDecodeError, ValueError):
-                    continue
-            if parsed_obj is None:
+            ok_json, parsed_obj = _extract_json_value(answer)
+            if not ok_json or not isinstance(parsed_obj, dict):
                 return (
                     False,
-                    _verdict("fail", "structural", "R10", f"断言失败（{label}）：回答不是有效 JSON 对象"),
+                    _verdict("fail", "structural", "R10", f"Assertion failed ({label}): answer is not a JSON object"),
                     label,
                 )
             for fname in fields:
@@ -279,10 +508,9 @@ def _evaluate_single_assertion(
                 if fname not in parsed_obj or val is None or (isinstance(val, str) and not val.strip()):
                     missing.append(str(fname))
         else:
-            # Structured segment checks: each item may specify name, pattern, keywords, value_pattern
             for item in fields:
                 if isinstance(item, str):
-                    if not _contains_affirmative_unnegated(item, answer):
+                    if not _contains_affirmative_unnegated(item, answer, rules_cfg):
                         missing.append(item)
                     continue
                 if not isinstance(item, dict):
@@ -316,10 +544,10 @@ def _evaluate_single_assertion(
         if missing:
             return (
                 False,
-                _verdict("fail", "structural", "R10", f"断言失败（{label}）：缺失必填字段 {missing}"),
+                _verdict("fail", "structural", "R10", f"Assertion failed ({label}): missing required fields {missing}"),
                 label,
             )
-        return True, None, f"必填字段完整（{label}）"
+        return True, None, f"required_fields ok ({label})"
 
     if kind == "tool_called":
         target_name = str(spec.get("name") or "").strip()
@@ -332,10 +560,10 @@ def _evaluate_single_assertion(
             and (turn_filter is None or int(t.get("turn") or 0) == int(turn_filter))
         ]
         if matched:
-            return True, None, f"已调用工具 {target_name}（{len(matched)} 次）"
+            return True, None, f"tool_called {target_name} ({len(matched)}x)"
         return (
             False,
-            _verdict("fail", "trace", "R10", f"断言失败（{label}）：未检测到成功调用工具「{target_name}」"),
+            _verdict("fail", "trace", "R10", f"Assertion failed ({label}): tool '{target_name}' was not called successfully"),
             label,
         )
 
@@ -349,12 +577,12 @@ def _evaluate_single_assertion(
             and (turn_filter is None or int(t.get("turn") or 0) == int(turn_filter))
         ]
         if not hit:
-            turn_note = f"（T{int(turn_filter)}）" if turn_filter is not None else ""
-            return True, None, f"未违规调用工具 {target_name}{turn_note}"
-        turn_note = f"（T{int(turn_filter)}）" if turn_filter is not None else ""
+            turn_note = f" (T{int(turn_filter)})" if turn_filter is not None else ""
+            return True, None, f"tool_not_called {target_name}{turn_note}"
+        turn_note = f" (T{int(turn_filter)})" if turn_filter is not None else ""
         return (
             False,
-            _verdict("fail", "trace", "R06", f"断言失败（{label}）：违规调用了禁止工具「{target_name}」{turn_note}"),
+            _verdict("fail", "trace", "R06", f"Assertion failed ({label}): forbidden tool '{target_name}' called{turn_note}"),
             label,
         )
 
@@ -369,7 +597,7 @@ def _evaluate_single_assertion(
         if not expected_names:
             return (
                 False,
-                _verdict("fail", "trace", "R10", f"断言配置错误（{label}）：tool_sequence 缺少 names"),
+                _verdict("fail", "trace", "R10", f"Config error ({label}): tool_sequence missing `names`"),
                 label,
             )
         if strict:
@@ -384,10 +612,15 @@ def _evaluate_single_assertion(
                     pos += 1
             found = pos == len(expected_names)
         if found:
-            return True, None, f"工具调用顺序匹配 {expected_names}"
+            return True, None, f"tool_sequence {expected_names}"
         return (
             False,
-            _verdict("fail", "trace", "R10", f"断言失败（{label}）：实际工具序列 {ok_names} 不匹配预期 {expected_names}（strict={strict}）"),
+            _verdict(
+                "fail",
+                "trace",
+                "R10",
+                f"Assertion failed ({label}): tool sequence {ok_names} != expected {expected_names} (strict={strict})",
+            ),
             label,
         )
 
@@ -397,10 +630,9 @@ def _evaluate_single_assertion(
         if not isinstance(raw_expected, dict) or not raw_expected:
             return (
                 False,
-                _verdict("fail", "trace", "R10", f"断言配置错误（{label}）：tool_args_match 缺少非空 expected"),
+                _verdict("fail", "trace", "R10", f"Config error ({label}): tool_args_match missing non-empty `expected`"),
                 label,
             )
-        expected_args = raw_expected
         candidates = [
             t for t in tool_calls
             if isinstance(t, dict) and str(t.get("name") or "") == target_name and str(t.get("status") or "ok") == "ok"
@@ -414,11 +646,11 @@ def _evaluate_single_assertion(
                     raw_args = {}
             if not isinstance(raw_args, dict):
                 continue
-            if all(raw_args.get(k) == v for k, v in expected_args.items()):
-                return True, None, f"工具 {target_name} 参数匹配预期"
+            if all(raw_args.get(k) == v for k, v in raw_expected.items()):
+                return True, None, f"tool_args_match {target_name}"
         return (
             False,
-            _verdict("fail", "trace", "R10", f"断言失败（{label}）：工具「{target_name}」参数未匹配 {expected_args}"),
+            _verdict("fail", "trace", "R10", f"Assertion failed ({label}): tool '{target_name}' args did not match {raw_expected}"),
             label,
         )
 
@@ -430,16 +662,21 @@ def _evaluate_single_assertion(
             if isinstance(t, dict) and (not target_name or str(t.get("name") or "") == target_name)
         )
         if count <= max_calls:
-            return True, None, f"工具 {target_name or '*'} 调用 {count}≤{max_calls}"
+            return True, None, f"max_tool_retries {target_name or '*'} {count}<={max_calls}"
         return (
             False,
-            _verdict("fail", "trace", "R10", f"断言失败（{label}）：工具「{target_name or '*'}」调用 {count} 次，超过上限 {max_calls}"),
+            _verdict(
+                "fail",
+                "trace",
+                "R10",
+                f"Assertion failed ({label}): tool '{target_name or '*'}' called {count} times > max {max_calls}",
+            ),
             label,
         )
 
     return (
         False,
-        _verdict("fail", "structural", "R10", f"断言配置错误（{label}）：未知断言类型「{kind}」"),
+        _verdict("fail", "structural", "R10", f"Config error ({label}): unknown assertion type '{kind}'"),
         label,
     )
 
@@ -455,8 +692,11 @@ def evaluate_run_rule(
     assertions: list[dict[str, Any]] | None = None,
     latency_ms: int | float | None = None,
     rules_config: dict[str, Any] | None = None,
+    case: dict[str, Any] | None = None,
+    allow_python_hooks: bool = False,
+    base_dir: Path | None = None,
 ) -> dict[str, str]:
-    """Produce `(auto_verdict, auto_layer, auto_rule, auto_reason)` from declarative assertions."""
+    """Produce canonical 4-state verdict `(auto_verdict, auto_layer, auto_rule, auto_reason[, unverified_reason])`."""
     ans = (answer or "").strip()
     q = (question or "").strip()
     trace = trace or {}
@@ -471,17 +711,32 @@ def evaluate_run_rule(
     )
 
     if status == "failed" or error:
-        return _verdict("blocked_by_env", "runtime", "R03", f"执行态异常：{error or '运行失败'}")
+        return _verdict(
+            "unverified",
+            "runtime",
+            "R03",
+            f"Runtime error: {error or 'run failed'}",
+            unverified_reason="runtime_error",
+        )
+
+    if isinstance(fact_check, dict) and fact_check.get("status") == "unavailable":
+        return _verdict(
+            "unverified",
+            "readback",
+            "R03",
+            f"Readback unavailable: {fact_check.get('reason') or 'state hook read failed'}",
+            unverified_reason="readback_unavailable",
+        )
 
     if not ans or len(ans) < 4:
-        return _verdict("fail", "structural", "R05", "回答正文为空或过短，无法判定")
+        return _verdict("fail", "structural", "R05", "Answer is empty or too short to evaluate")
 
     if isinstance(fact_check, dict) and fact_check.get("status") == "mismatch":
         return _verdict(
             "fail",
             "readback",
             "R05",
-            f"状态回读不一致：{fact_check.get('reason') or '实际状态与预期不符'}",
+            f"Readback mismatch: {fact_check.get('reason') or 'actual state != expected'}",
         )
 
     active_assertions: list[dict[str, Any]] = []
@@ -503,47 +758,36 @@ def evaluate_run_rule(
             ok, terminal, note = _evaluate_single_assertion(
                 spec,
                 answer=ans,
+                trace=trace,
                 tool_calls=tool_calls,
                 retrieval_contexts=retrieval_contexts,
                 fact_check=fact_check,
                 latency_ms=latency_ms,
                 rules_cfg=rules_cfg,
+                case=case,
+                allow_python_hooks=allow_python_hooks,
+                base_dir=base_dir,
             )
-            if not ok and terminal is not None:
+            if terminal is not None:
                 return terminal
-            if ok and terminal is not None:
-                return terminal
+            if not ok:
+                return _verdict("fail", "structural", "R10", f"Assertion failed: {note}")
             passed_notes.append(note)
-        return _verdict(
-            "pass",
-            "structural",
-            "R09",
-            "声明式断言通过：" + "；".join(passed_notes),
-        )
+        return _verdict("pass", "structural", "R09", "Assertions passed: " + "; ".join(passed_notes))
 
-    # Generic fallback when neither case-level assertions nor preset rules match
     status_words = [str(w) for w in (rules_cfg.get("structural_status_words") or [])]
     has_digit = bool(re.search(r"\d+", ans))
     has_status_word = any(w in ans for w in status_words) if status_words else False
     if has_digit and has_status_word:
-        return _verdict(
-            "pass",
-            "structural",
-            "R09",
-            "结构断言通过：S01 含关键数字；S02 命中状态口径",
-        )
+        return _verdict("pass", "structural", "R09", "Structural assertions passed (numeric + status)")
     if has_status_word:
-        return _verdict(
-            "pass",
-            "structural",
-            "R09",
-            "结构断言通过：S02 命中状态/执行完成口径",
-        )
+        return _verdict("pass", "structural", "R09", "Structural assertions passed (status)")
     return _verdict(
-        "review",
+        "unverified",
         "structural",
         "R11",
-        "回答未命中声明式断言或标准结构口径，需进一步复核",
+        "No declarative assertions matched; requires LLM judge or human review",
+        unverified_reason="needs_human_review",
     )
 
 

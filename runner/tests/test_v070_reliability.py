@@ -9,8 +9,6 @@ import sys
 import types
 from pathlib import Path
 
-import pytest
-
 RUNNER_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RUNNER_DIR.parent
 if str(RUNNER_DIR) not in sys.path:
@@ -274,7 +272,7 @@ def test_judge_unknown_assertion_fails_closed() -> None:
         assertions=[{"type": "nonexistent_custom_check", "value": "x"}],
     )
     assert res["auto_verdict"] == "fail"
-    assert "未知断言类型" in res["auto_reason"]
+    assert "unknown assertion type" in res["auto_reason"].lower()
 
 
 def test_judge_required_fields_and_must_include_any_and_q26_counterfactual_overlay() -> None:
