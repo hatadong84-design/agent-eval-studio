@@ -11,16 +11,15 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import yaml
+from adapters.base import AdapterConfig, SiteAdapter
+
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Block HTTP redirects on state_hooks requests to enforce host allowlist strictly."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
         return None
-
-import yaml
-
-from adapters.base import AdapterConfig, SiteAdapter
 
 DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
     "login": {
@@ -105,7 +104,9 @@ class GenericWebAdapter(SiteAdapter):
         self.state_source_name = str(hooks.get("source_name") or "generic_web_state_api")
         self._last_read_level: dict[str, Any] = {}
         self._captured_responses: list[Any] = []
+        self._captured_ws_urls: list[str] = []
         self._response_handler: Any = None
+        self._ws_handler: Any = None
         self._response_page: Any = None
         self._turn_index: int = 0
         self._pre_send_count: int = 0
@@ -284,9 +285,15 @@ class GenericWebAdapter(SiteAdapter):
                     remove_fn("response", self._response_handler)
                 except Exception:
                     pass
+                if self._ws_handler is not None:
+                    try:
+                        remove_fn("websocket", self._ws_handler)
+                    except Exception:
+                        pass
             if self._response_page is page:
                 # Re-register cleanly so tests using fake pages without remove_listener still don't double-count
                 self._response_handler = None
+                self._ws_handler = None
                 self._response_page = None
                 if not callable(remove_fn):
                     return
@@ -296,9 +303,19 @@ class GenericWebAdapter(SiteAdapter):
             if pattern and pattern in url:
                 self._captured_responses.append(resp)
 
+        def _on_ws(ws: Any) -> None:
+            ws_url = str(getattr(ws, "url", "") or "")
+            if ws_url:
+                self._captured_ws_urls.append(ws_url)
+
         self._response_handler = _on_response
+        self._ws_handler = _on_ws
         self._response_page = page
         page.on("response", _on_response)
+        try:
+            page.on("websocket", _on_ws)
+        except Exception:
+            pass
 
     def collect_captured_sse_events(self) -> tuple[list[dict[str, Any]], int]:
         """Read recorded responses outside the event callback, parsing SSE `data:` frames safely."""
@@ -433,8 +450,16 @@ class GenericWebAdapter(SiteAdapter):
         return cnt, text
 
     def _finalize_captured_trace(self) -> dict[str, Any]:
-        """Drain queued SSE responses once outside event callbacks and cache a safe whitelist trace."""
+        """Drain queued HTTP responses once outside callbacks using the shared multi-protocol parser."""
+        from core.stream_parsers import parse_response_stream
+
+        sse_cfg = self.profile.get("sse") if isinstance(self.profile.get("sse"), dict) else {}
+        configured_proto = str(sse_cfg.get("protocol") or "auto").strip().lower()
+        response_mapping = sse_cfg.get("response_mapping") if isinstance(sse_cfg.get("response_mapping"), dict) else None
+
         requested_models: list[str] = []
+        raw_items: list[tuple[str, str]] = []
+        sse_err = 0
         for resp in list(self._captured_responses):
             try:
                 req = getattr(resp, "request", None)
@@ -445,49 +470,55 @@ class GenericWebAdapter(SiteAdapter):
                         requested_models.append(str(m_name))
             except Exception:
                 pass
+            try:
+                headers = getattr(resp, "headers", None) or {}
+                ct = str(headers.get("content-type") or headers.get("Content-Type") or "") if isinstance(headers, dict) else ""
+                raw_items.append((ct, str(resp.text() or "")))
+            except Exception:
+                sse_err += 1
+        self._captured_responses = []
 
-        events, sse_err = self.collect_captured_sse_events()
         tool_calls: list[dict[str, Any]] = []
         retrieval_contexts: list[dict[str, Any]] = []
-        retrieval_queries: list[str] = []
+        retrieval_queries: list[dict[str, Any]] = []
         sse_models_set: set[str] = set()
         sse_delta_count = 0
+        detected_proto = configured_proto
+        trace_parse_error = ""
+        capture_unsupported = ""
 
-        for ev in events:
-            ev_type = str(ev.get("event") or "")
-            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
-            if data.get("model"):
-                sse_models_set.add(str(data["model"]))
-            if ev_type == "answer_delta":
-                sse_delta_count += 1
-            elif ev_type == "tool_call":
-                tool_calls.append(
-                    {
-                        "turn": 1,
-                        "callId": str(data.get("callId") or f"call_{len(tool_calls) + 1}"),
-                        "name": str(data.get("name") or "tool"),
-                        "arguments": data.get("arguments") or "",
-                        "status": str(data.get("status") or "ok"),
-                    }
-                )
-            elif ev_type == "kb_search":
-                q_str = str(data.get("query") or "").strip()
-                if q_str:
-                    retrieval_queries.append(q_str)
-                for ctx in data.get("contexts") or []:
-                    if isinstance(ctx, dict):
-                        retrieval_contexts.append(
-                            {
-                                "fileName": str(ctx.get("fileName") or "kb"),
-                                "score": float(ctx.get("score") or 0.0),
-                                "text": str(ctx.get("text") or "")[:300],
-                            }
-                        )
+        for ct, body in raw_items:
+            parsed = parse_response_stream(
+                body,
+                content_type=ct,
+                protocol=configured_proto,
+                turn=1,
+                response_mapping=response_mapping,
+            )
+            detected_proto = parsed.protocol
+            if parsed.model_id:
+                sse_models_set.add(parsed.model_id)
+            sse_delta_count += parsed.sse_delta_count
+            tool_calls.extend(parsed.tool_calls)
+            retrieval_queries.extend(parsed.retrieval_queries)
+            retrieval_contexts.extend(parsed.retrieval_contexts)
+            if parsed.trace_parse_error and not trace_parse_error:
+                trace_parse_error = parsed.trace_parse_error
+
+        if not raw_items and self._captured_ws_urls:
+            capture_unsupported = "websocket_not_supported"
+            detected_proto = "websocket"
 
         sse_models = sorted(sse_models_set)
-        self._last_trace = {
+        evidence = (
+            "trace"
+            if ((sse_delta_count > 0 or tool_calls or retrieval_contexts) and not trace_parse_error and not capture_unsupported)
+            else "blackbox"
+        )
+        trace_obj: dict[str, Any] = {
             "version": 1,
-            "evidence": "trace" if (sse_delta_count > 0 or tool_calls or retrieval_contexts) else "blackbox",
+            "evidence": evidence,
+            "protocol": detected_proto,
             "endpoint": self.sse_url_pattern(),
             "modelId": (sse_models[0] if sse_models else (requested_models[0] if requested_models else "")),
             "toolCalls": tool_calls,
@@ -498,6 +529,11 @@ class GenericWebAdapter(SiteAdapter):
             "requestedModels": requested_models,
             "sseModels": sse_models,
         }
+        if trace_parse_error:
+            trace_obj["traceParseError"] = trace_parse_error
+        if capture_unsupported:
+            trace_obj["captureUnsupported"] = capture_unsupported
+        self._last_trace = trace_obj
         return dict(self._last_trace)
 
     def get_last_trace(self) -> dict[str, Any]:
@@ -527,6 +563,7 @@ class GenericWebAdapter(SiteAdapter):
         # Capture pre-send baseline before dispatching the new prompt
         self._pre_send_count, self._pre_send_last_text = self._safe_extract_last_message(page)
         self._captured_responses.clear()
+        self._captured_ws_urls.clear()
         self._last_trace = {}
 
         page.locator(input_sel).first.fill(prompt)

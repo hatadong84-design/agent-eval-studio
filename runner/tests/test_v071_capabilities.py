@@ -255,9 +255,10 @@ def test_probe_v4_30_dataset_schema_and_repeats_verbosity_check(monkeypatch, tmp
 def test_external_http_sqlite_target_async_readback_and_timeout_restore(monkeypatch, tmp_path: Path) -> None:
     import types
     import urllib.request
+
+    import core.executor as ex_mod
     from adapters import AdapterConfig
     from adapters.generic_web import GenericWebAdapter
-    import core.executor as ex_mod
     from scripts.external_target_server import start_target_server
 
     db_file = tmp_path / "ext_devices.db"
@@ -358,8 +359,9 @@ def test_external_http_sqlite_target_async_readback_and_timeout_restore(monkeypa
         monkeypatch.setattr(gw, "extract_answer", lambda _p: "已将 EXT-01 调整为 80%。")
         monkeypatch.setattr(ex_mod, "create_adapter", lambda _cfg: gw)
 
-        from core.db import open_db
         import sqlite3
+
+        from core.db import open_db
 
         batch_db = tmp_path / "b1.db"
         conn = open_db(str(batch_db))
@@ -568,6 +570,7 @@ def test_external_target_restore_cancels_stale_delayed_write(tmp_path: Path) -> 
     """P1-2: delayed write queued BEFORE restore must NOT overwrite restored baseline after delay elapses."""
     import time
     import urllib.request
+
     from scripts.external_target_server import start_target_server
 
     db_file = tmp_path / "race.db"
@@ -606,8 +609,9 @@ def test_external_target_restore_cancels_stale_delayed_write(tmp_path: Path) -> 
 
 def test_generic_web_state_hooks_require_allowed_hosts_and_block_redirects(tmp_path: Path) -> None:
     """P1-3: missing/empty allowed_hosts must fail-closed; HTTP redirect to disallowed host must be blocked."""
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
     from adapters import AdapterConfig
     from adapters.generic_web import GenericWebAdapter
     from scripts.external_target_server import start_target_server
@@ -1148,8 +1152,8 @@ def test_unified_runner_cli_subcommands_and_unknown_arg_guard(tmp_path: Path) ->
 # ---------------------------------------------------------------------------
 
 def test_tool_not_called_turn_filter_and_mt06_offline_replay(tmp_path: Path) -> None:
-    from core.judge import evaluate_run_rule
     import scripts.run_multiturn_eval as mt_mod
+    from core.judge import evaluate_run_rule
 
     trace = {
         "toolCalls": [
@@ -1228,6 +1232,7 @@ def test_tool_not_called_turn_filter_and_mt06_offline_replay(tmp_path: Path) -> 
 
 def test_export_analytics_without_duckdb_returns_3(monkeypatch, tmp_path: Path) -> None:
     import builtins
+
     import scripts.export_parquet_duckdb as exp_mod
 
     real_import = builtins.__import__
@@ -1447,10 +1452,11 @@ def test_executor_nonblocking_sse_and_storage_state_wiring(monkeypatch, tmp_path
     """execute_batch must enqueue responses non-blockingly, read .text() post-wait, and enforce storage_state_path."""
     import sqlite3
     import types
+
+    import core.executor as ex_mod
     from adapters import AdapterConfig
     from adapters.generic_web import GenericWebAdapter
     from core.db import open_db
-    import core.executor as ex_mod
 
     state_file = tmp_path / "storage_state.json"
     state_file.write_text('{"cookies":[],"origins":[]}', encoding="utf-8")
@@ -1576,14 +1582,14 @@ def test_generic_web_attach_response_listener_is_idempotent() -> None:
 
     class _FakePage:
         def __init__(self):
-            self.handlers = []
+            self.handlers = {}
 
-        def on(self, _ev, fn):
-            self.handlers.append(fn)
+        def on(self, ev, fn):
+            self.handlers.setdefault(ev, []).append(fn)
 
-        def remove_listener(self, _ev, fn):
-            if fn in self.handlers:
-                self.handlers.remove(fn)
+        def remove_listener(self, ev, fn):
+            if ev in self.handlers and fn in self.handlers[ev]:
+                self.handlers[ev].remove(fn)
 
     gw = GenericWebAdapter(
         AdapterConfig(
@@ -1595,8 +1601,9 @@ def test_generic_web_attach_response_listener_is_idempotent() -> None:
     page = _FakePage()
     gw.attach_response_listener(page)
     gw.attach_response_listener(page)
-    assert len(page.handlers) == 1
-    for h in list(page.handlers):
+    assert len(page.handlers["response"]) == 1
+    assert len(page.handlers["websocket"]) == 1
+    for h in list(page.handlers["response"]):
         h(_FakeResp())
     assert len(gw._captured_responses) == 1
 
