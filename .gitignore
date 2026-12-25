@@ -21,6 +21,7 @@ shots/
 screenshots/
 exports/
 reports/
+.agent-eval/
 
 # Python virtualenvs & caches
 .venv/
