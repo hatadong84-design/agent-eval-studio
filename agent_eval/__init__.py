@@ -35,7 +35,7 @@ run_eval = run_quick_eval
 try:
     __version__ = _pkg_version("agent-eval-studio")
 except PackageNotFoundError:
-    __version__ = "1.0.0a1"
+    __version__ = "1.0.0"
 
 __all__ = [
     "__version__",

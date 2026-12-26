@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 import pytest
-from order_agent import create_temp_sandbox_db, make_order_agent, read_order, restore_order
+from order_agent import init_db, make_order_agent, read_order, restore_order
 
 from agent_eval.core.state_hooks import StateHook
 
@@ -41,7 +41,7 @@ class _SqliteOrderHook(StateHook):
 
 @pytest.fixture()
 def orders_db(tmp_path: Path) -> str:
-    return create_temp_sandbox_db()
+    return init_db(tmp_path / "orders.db")
 
 
 @pytest.mark.agent_write
