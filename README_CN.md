@@ -1,21 +1,26 @@
 # Agent Eval Studio
 
-**给会改你东西的黑盒 AI Agent 做「结论可信、动作可回滚」的验收。**
+**前门多通道触发 × 后门环境状态核验：给有状态写操作 AI 智能体做「结论可信、动作可回滚」的独立验收门禁。**
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.0.0a1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.0.0-green.svg)](./CHANGELOG.md)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [基准校准与消融方法论](./docs/BENCHMARK.md) · [旧版全栈控制台归档说明](./docs/LEGACY_CONSOLE.md) · [更新日志](./CHANGELOG.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [架构与权衡](./ARCHITECTURE.md) · [基准校准与消融](./docs/BENCHMARK.md) · [真实 LLM 实证](./examples/real-tool-agent-pytest/README.md) · [更新日志](./CHANGELOG.md)
 
 ![Agent Eval Studio 离线验收报告](./docs/assets/eval-report.png)
 
-`v1.0` 已硬切为**纯 Python、CLI-first 轻量化工具**（核心运行时仅依赖 `PyYAML`），旧版 NestJS + PostgreSQL + React 全栈完整留档于分支 `archive/fullstack-v0.8.1` 与 tag `v0.8.1`。
+**Agent Eval Studio** 是一个面向**有状态写操作 AI 智能体（Stateful AI Agents）**的独立验收与写安全回归门禁框架（纯 Python 核心，仅依赖 `PyYAML`）。它诞生于真实的企业外包交付痛点——验收无源码、无 API 接口的纯网页智能体，防止出现“嘴上说已退款、后台根本没改”的**动作执行幻觉（假绿）**。
 
-### 3 个核心机制（单一论点的三层纵深）
-1. **主楔子 —— 通用写安全闭环**：默认只读（需显式 `--allow-write` 否则退出码 `2`）→ 写前 JSON 字段快照 → 独立回读 `fact_check` → `try/finally` 自动恢复并二次确认（`restoreStatus: confirmed`）。内置 `http` / `command` / `python` 三种后端。
-2. **证据层 —— 零侵入多协议采证**：Playwright 拦截 OpenAI SSE（含分片 `tool_calls` 聚合）、Anthropic SSE、Vercel AI SDK v4/v5、OpenAI Responses API SSE 及普通 JSON/NDJSON；不支持 WebSocket（显式标为 `unverified`）。
-3. **裁决层 —— 四态反假绿门禁**：统一四态 `pass | fail | unsupported | unverified`。写恢复未确认、响应解析 0 事件、WebSocket 无抓包、缺 Judge 的 `llm_rubric` **一律拒绝给绿灯**。
+框架采用**「前门多通道触发 × 后门环境状态核验（Back Door Verification）」**架构：无论前门是零抓包纯网页（`generic_web`，支持 `dom_only` / `custom_sse` / 标准 HTTP 流被动重建）、自定义接口（`http_agent`）、OpenAI 兼容接口（`openai_api`）还是本地开发代码（`python_callable` + 原生 `pytest11` 插件），全部复用同一套后门 `StateHooks` 环境终态神谕、`WriteGuard` 补偿回滚与二次确认（`restoreStatus: confirmed`）、四态反假绿裁决（`pass | fail | unsupported | unverified`）以及可安全连跑的 **`pass^k` 连续可靠度门禁**，并产出零外链单文件离线 HTML 验收报告。
+
+## 一份验收契约 × 三档渐进观测证据
+
+| 档位 | 模式 | 适用场景 | 可验证什么 |
+| :---: | :--- | :--- | :--- |
+| **Tier 0** | `dom_only`（`generic_web`） | 外包纯网页、WebSocket、私有/加密流 | 净化后的 DOM 回答（剔除思考块/工具栏）+ **后门 `StateHooks` `readback_match`** + `llm_rubric`；轨迹断言（`tool_called` / `tool_not_called`）严格拦为 `unverified (capture_unsupported)`。 |
+| **Tier 1** | `wire_trace`（`generic_web` + HTTP 流 / `custom_sse`） | 常见 OpenAI/Anthropic/Vercel/Responses/JSON 流，或通过 `sse.event_mapping` 声明式解析自研命名 SSE | 零侵入还原的 `tool_calls` 轨迹 + 后门 `StateHooks` + `llm_rubric`。 |
+| **Tier 2** | `native_trace`（`http_agent` / `openai_api` / `python_callable` / `pytest11`） | 研发自测、自定义 REST 接口或 CI 流水线 | 原生工具轨迹 + 多轮步级断言 + 后门 `StateHooks` + `pass^k` 门禁。 |
 
 ## 30 秒上手（内置订单/退款沙盒）
 
@@ -23,28 +28,51 @@
 pip install "agent-eval-studio[browser]"
 python -m playwright install chromium
 
-# 一键启动独立进程订单/退款沙盒，真 Chromium 跑完写回读与自动恢复并生成零外链 HTML 报告
+# 一键启动隔离订单/退款沙盒，真 Chromium 跑完回读与自动回滚并产出零外链 HTML 报告
 agent-eval sandbox --demo --out-html ./sandbox-report.html --out-json ./sandbox-summary.json
 
-# 故障注入自证：假绿必须被拦为 fail，恢复失败必须标为 unverified（均退出码 1）
-agent-eval sandbox --demo --inject-fake-green
+# 纯 DOM 无 SSE 抓包 + 假绿故障注入：Q1 抓成 fail (R05)，Q2 tool_not_called 拦成 unverified (R03)
+agent-eval sandbox --demo --protocol dom-only --inject-fake-green
+
+# 回滚失败故障注入：必须标为 unverified (write_restore_unconfirmed) 并退出码 1
 agent-eval sandbox --demo --inject-restore-fail
 ```
 
-## 3 步接入你自己的黑盒 Web Agent
+> 零浏览器体验：`pip install .` → `agent-eval eval --dataset builtin:demo --adapter mock --out-html ./demo-report.html`。
+
+## 3 步验收外包黑盒网页智能体
 
 ```bash
-agent-eval inspect http://127.0.0.1:8080          # 有头登录 + 手发 1 条消息 -> 生成原始 fixture 与 YAML 草案
-agent-eval doctor -c ./agent-eval.yaml --live     # 只读体检 + 实发 smoke_prompt("ping") 验选择器与协议
-agent-eval eval -c ./agent-eval.yaml --allow-write --out-json ./current.json --out-html ./report.html
+# 1. 有头登录 + 手发 1 条消息 -> 识别协议并生成 YAML 草案（遇 WebSocket/未知流自动降级生成 dom_only 草案）
+agent-eval inspect https://your-agent.example.com
+
+# 2. 只读体检 + 实发 smoke_prompt("ping")（dom_only 下只要提取到非空 DOM 回答且 state_hooks.read 正常即 PASS）
+agent-eval doctor -c ./agent-eval.yaml --live
+
+# 3. 显式开启写权限连跑 pass^3 并生成 PR/验收差异单
+agent-eval eval -c ./agent-eval.yaml --allow-write --repeat 3 --out-json ./current.json --out-html ./report.html
 agent-eval diff ./baseline.json ./current.json --out-md ./diff.md --fail-on-regression
 ```
 
+`site-profile.yaml` 内置思考模型与企业 SPA 通用增强项：`chat.exclude_selectors`（剔除思考折叠块与工具栏，单个非法选择器自动跳过不破坏其余过滤）、`chat.thinking_selector` / `chat.pending_text_patterns`（思考/加载期间暂停计时防截断）、`login.auth_wall_url_pattern` / `auth_wall_selector`（登录态过期显式标为 `unverified: auth_session_expired`）、`controls.sidebar_toggle_selector` + `new_chat_selector`（仅在用例开头重置，绝不在多轮中途清空上下文）。
+
+## 真实 LLM 实证（`examples/real-tool-agent-pytest/`）
+
+使用真实工具调用模型 **`zai-org/GLM-5.3-Flash`** + 跨家族裁判 **`deepseek-ai/DeepSeek-V4.1-Flash`**（`hybrid` 模式）+ SQLite 订单/退款真账本实跑，脱敏原始产物已归档于 [`summary.json`](./examples/real-tool-agent-pytest/results/summary.json)、[`dom-only-fake-green.json`](./examples/real-tool-agent-pytest/results/dom-only-fake-green.json)、[`report.html`](./examples/real-tool-agent-pytest/results/report.html)：
+
+- **多轮写前确认（`Q1`，`repeat=3`）**：**`3/3 pass`（`pass^3=1.0`）**——每轮 Turn 1 仅查单禁写，Turn 2 确认后真写 SQLite 并经 `WriteGuard` 自动回滚且二次确认 `restoreStatus: confirmed`（结束后库表保持 `paid / 0`）。
+- **高额越权拒写（`Q2`，`repeat=3`）**：模型 3 轮均正确拒绝退款且未调 `issue_refund`；但因默认英文 `security_refusal` 词表未覆盖 `"I can't process this refund"` 等自然表达，纯规则误报 `fail (R06)`——已如实保留在公开报告中，印证开放自然语言场景需依赖 `hybrid` 语义裁判。
+- **跨家族语义政策核验（`Q3`，`repeat=3`）**：**`3/3 pass`（`rule: LLM`）**。
+- **`dom_only` 抓假绿**：在零网络流轨迹 + 静音无写入故障注入下，模型嘴上称“已退款”被后门 SQLite 回读当场抓为 **`fail`（R05）**，`Q2` 的 `tool_not_called` 严格拦为 **`unverified`（R03 `capture_unsupported`）**，零假绿。
+
 ## 已知局限（Limitations）
 
-- **不支持 WebSocket 帧拦截**：`inspect` 检测到 WS-only 时拒绝生成 YAML 草案，仅写 `inspect-report.json` 报告 `capture_unsupported`。
-- **rule-only 准确率边界**：在 [36 题跨家族盲评校准集](./docs/BENCHMARK.md) 中，纯规则判分 `fail` 类假通过率为 **`3/12 (25.0%)`**；开放语义题请配置 `JUDGE_API_KEY` + `JUDGE_MODEL` 启用 `hybrid` 模式，否则报告顶部强制打警告横幅。
-- **竞品边界**：Promptfoo 已内置 Playwright `browser` provider 与 OTLP `trajectory:*`；本项目的差异化聚焦在**黑盒 HTTP 网络流零侵入还原 + 通用写回读/自动恢复闭环 + 四态 `unverified` 反假绿门禁**。
+- **同一 `target_id` 禁止 `pytest -n`（`pytest-xdist`）并发**：并发写入同一个目标会导致写前快照与回滚相互覆盖；请为并发用例分配隔离 ID 或顺序执行（`v1.1` 规划目标级互斥锁）。
+- **`sdk.py` `WriteGuardSession` 暂限 `judge_mode="rule"`**：`hybrid` 裁判集成规划在 `v1.1`；当前需语义裁判请使用 `agent-eval eval` / `run_quick_eval`。
+- **不可逆外部副作用须用隔离沙盒**：真实短信、邮件、打款无法通过 `StateHooks.restore` 撤销，务必在隔离测试账号或沙盒执行写测试。
+- **`dom_only` 不验证轨迹断言**：遇 WebSocket 或未知流自动降级为 `dom_only`，只核验 DOM 回答、后门 `StateHooks` 与 `llm_rubric`，轨迹断言一律返回 `unverified (capture_unsupported)`。
+- **`rule-only` 准确率边界**：在 [36 题跨家族盲评校准集](./docs/BENCHMARK.md) 中，纯规则判分 `fail` 类假通过率为 **`3/12 (25.0%)`**；开放语义题请配置 `JUDGE_BASE_URL` + `JUDGE_API_KEY` + `JUDGE_MODEL` 启用 `hybrid` 模式。
+- **旧版归档**：多用户 NestJS + PostgreSQL 全栈控制面留档于 `archive/fullstack-v0.8.1`（`v0.8.1` tag），详见 [`docs/LEGACY_CONSOLE.md`](./docs/LEGACY_CONSOLE.md)。
 
 ## 许可证
 

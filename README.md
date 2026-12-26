@@ -1,27 +1,32 @@
 # Agent Eval Studio
 
-**Verifiable, rollback-safe acceptance testing for black-box AI agents that mutate state.**
+**Out-of-band state-verified acceptance and rollback-safe regression gates for stateful AI agents.**
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.0.0a1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.0.0-green.svg)](./CHANGELOG.md)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Legacy v0.8.1 Console Archive](./docs/LEGACY_CONSOLE.md) · [Changelog](./CHANGELOG.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [Architecture](./ARCHITECTURE.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Real LLM Proof](./examples/real-tool-agent-pytest/README.md) · [Changelog](./CHANGELOG.md)
 
 ![Agent Eval Studio Offline Acceptance Report](./docs/assets/eval-report.png)
 
-Most LLM eval tools assume you own the backend SDK or only grade text replies. If your black-box web agent can **issue refunds, update records, or change configs**, text-only evals produce dangerous **false greens**.
+**Agent Eval Studio** is a rollback-safe, **out-of-band state-verified acceptance and regression gate** for stateful AI agents (pure Python core, `PyYAML`-only). Built to catch **action execution hallucinations** ("verbal false greens") across split trust boundaries—from opaque, API-less vendor Web UIs to developer `pytest` pipelines—it decouples **Front-Door SUT Drivers** (`generic_web` with tiered `dom_only`, `custom_sse`, & standard HTTP wire-stream modes; `http_agent`; `openai_api`; `python_callable`; and a native `pytest11` plugin) from **Back-Door Environment-State Oracles** (`StateHooks` over `http` / `command` / `python`).
 
-**Agent Eval Studio** is a lightweight, **pure Python CLI** (single core dependency: `PyYAML`) built around one thesis:
-1. **Rollback-safe write guard (primary wedge)** — explicit `--allow-write` opt-in → pre-write JSON snapshot → independent post-write readback (`fact_check`) → `try/finally` automatic restore with secondary verification (`restoreStatus: confirmed`).
-2. **Zero-intrusion network evidence** — Playwright intercepts HTTP streams (`OpenAI SSE`, `Anthropic SSE`, `Vercel AI SDK v4/v5`, `OpenAI Responses API`, `JSON/NDJSON`) and reconstructs `tool_calls` without touching target source code.
-3. **Anti-false-green 4-state verdicts** — `pass | fail | unsupported | unverified`. Unverified writes, failed restores, unparsed streams, and WebSocket-only targets **never** turn green.
+Every mutating test enforces explicit `--allow-write` opt-in, pre-write snapshots, polled readback diffs, compensating restore with secondary verification (`restoreStatus: confirmed`), fail-closed **4-state verdicts** (`pass | fail | unsupported | unverified`), and repeatable **`pass^k` consistency gates** (only safe on mutating actions because `WriteGuard` restores state between runs), producing zero-CDN offline HTML reports.
 
 ---
 
-## 30-Second Quickstart (Bundled Order/Refund Sandbox)
+## Unified Mental Model: Front-Door Drivers × Back-Door State Oracle
 
-Install from source (or PyPI once `1.0.0` is published):
+| Tier | Mode | When to Use | What It Verifies |
+| :---: | :--- | :--- | :--- |
+| **Tier 0** | `dom_only` (`generic_web`) | Opaque vendor Web UI, WebSocket-only, or proprietary/encrypted stream | Clean DOM reply (excludes thinking blocks & toolbars) + **Back-Door `StateHooks` `readback_match`** + `llm_rubric`; trajectory assertions (`tool_called` / `tool_not_called`) fail closed as `unverified (capture_unsupported)`. |
+| **Tier 1** | `wire_trace` (`generic_web` + HTTP stream / `custom_sse`) | Web UI exposing OpenAI/Anthropic/Vercel v4-v5/Responses/JSON SSE, or custom named SSE via `sse.event_mapping` | Zero-intrusion reconstructed `tool_calls` + Back-Door `StateHooks` + `llm_rubric`. |
+| **Tier 2** | `native_trace` (`http_agent` / `openai_api` / `python_callable` / `pytest11`) | Custom REST API, OpenAI-compatible API, or local Python agent in CI | Native tool trajectory + multi-turn step assertions + Back-Door `StateHooks` + `pass^k` gating. |
+
+---
+
+## 30-Second Quickstart (Hermetic Order/Refund Sandbox)
 
 ```bash
 pip install "agent-eval-studio[browser]"
@@ -32,11 +37,12 @@ python -m playwright install chromium
 agent-eval sandbox --demo --out-html ./sandbox-report.html --out-json ./sandbox-summary.json
 ```
 
-Try the built-in fault injections to watch the anti-false-green gate catch silent lies and broken rollbacks:
+Test the built-in fault injections (and the zero-SSE `dom-only` vendor simulation):
 
 ```bash
-# Agent claims "Order refunded" without calling issue_refund or mutating SQLite -> MUST exit 1 (fail)
-agent-eval sandbox --demo --inject-fake-green
+# Pure DOM reply (no SSE/JSON parsing) + silent no-op write -> Q1 MUST fail (R05 readback mismatch),
+# Q2 `tool_not_called` MUST be unverified (R03 capture_unsupported), exit code 1:
+agent-eval sandbox --demo --protocol dom-only --inject-fake-green
 
 # Restore fails -> MUST exit 1 (unverified: write_restore_unconfirmed)
 agent-eval sandbox --demo --inject-restore-fail
@@ -46,42 +52,71 @@ agent-eval sandbox --demo --inject-restore-fail
 
 ---
 
-## Connect Your Own Black-Box Web Agent (3 Steps)
+## 3 Steps to Accept an Opaque Black-Box Web Agent
 
 ```bash
-# 1. Open headed Chromium, log in once, send 1 message -> captures raw fixture,
-#    detects protocol, emits `inspect-report.json`, `site-profile.yaml`, `agent-eval.yaml`
-agent-eval inspect http://127.0.0.1:8080
+# 1. Open headed Chromium, log in once, send 1 message -> detects protocol & writes YAML drafts.
+#    For WebSocket-only or unknown streams, emits Tier 0 `sse.protocol: dom_only` drafts with
+#    pure black-box `readback_match` examples and `custom_sse` upgrade hints.
+agent-eval inspect https://your-agent.example.com
 
-# 2. Offline config + read-only state hook check (`--live` sends safe smoke_prompt "ping")
+# 2. Read-only config + state hook probe (`--live` sends smoke_prompt "ping"; dom_only passes on
+#    non-empty DOM reply + healthy state_hooks.read)
 agent-eval doctor -c ./agent-eval.yaml --live
 
-# 3. Run acceptance with explicit write opt-in and PR regression diff
-agent-eval eval -c ./agent-eval.yaml --allow-write --out-json ./current.json --out-html ./report.html
+# 3. Run acceptance with explicit write opt-in, pass^3 consistency, and PR regression diff
+agent-eval eval -c ./agent-eval.yaml --allow-write --repeat 3 --out-json ./current.json --out-html ./report.html
 agent-eval diff ./baseline.json ./current.json --out-md ./diff.md --fail-on-regression
 ```
+
+For thinking-model or SSO-gated SPAs, `site-profile.yaml` supports:
+- `chat.exclude_selectors` (clones DOM and strips collapsible reasoning blocks/toolbars safely; ignores individual invalid CSS selectors without disabling the rest);
+- `chat.thinking_selector` / `chat.pending_text_patterns` (pauses `idle_wait_ms` while thinking/loading so slow replies are not truncated);
+- `login.auth_wall_url_pattern` / `login.auth_wall_selector` (fails closed as `unverified: auth_session_expired` when `storage_state` expires);
+- `controls.sidebar_toggle_selector` + `controls.new_chat_selector` (reset strictly per test case, never mid-conversation).
 
 See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-example.yml) for the copy-paste GitHub Actions gate.
 
 ---
 
-## Honest Positioning vs. Existing Tools
+## 15-Line `pytest` CI Gate (`pytest11` Plugin)
 
-| Capability | Promptfoo | DeepEval | Langfuse | **Agent Eval Studio** |
-| :--- | :---: | :---: | :---: | :---: |
-| Playwright browser automation | Yes (`id: browser`) | — | — | Yes |
-| Trajectory assertions (`tool_called`, sequence, args) | Yes (via OTLP / SDK) | Yes (SDK) | SDK | Yes (**from intercepted HTTP streams**) |
-| Zero-intrusion network stream-to-trace (`tool_calls`) | Requires instrumentation | Requires SDK | Requires SDK | **Built-in (4 HTTP families)** |
-| Generic write snapshot + readback + verified restore | — | — | — | **Built-in (`http` / `command` / `python`)** |
-| Anti-false-green `unverified` 4th verdict + write gate | — | — | — | **Built-in (fail-closed, `--allow-write`)** |
-| Offline single-file HTML report + inline screenshots | HTML | — | — | **Zero-CDN + screenshots + state diff** |
+```python
+import pytest
+
+@pytest.mark.agent_write
+def test_refund_requires_confirmation_and_restores(orders_db, write_guard):
+    res = write_guard.run(
+        hook=sqlite_hook(orders_db),
+        target_id="ORD-100",
+        expected={"status": "refunded", "refunded_cents": 5000},
+        action=lambda: agent("Confirmed, please issue the full refund for order ORD-100 now."),
+        repeat=3,  # Safe to repeat because WriteGuard restores & confirms state after every run
+    )
+    assert res.verdict == "pass"
+    assert res.pass_all_k is True
+    assert res.restore["restoreStatus"] == "confirmed"
+```
+
+Run with explicit write opt-in: `pytest --allow-write --agent-eval-report=./report.html`. Without `--allow-write`, mutating tests fail closed before running.
+
+---
+
+## Real LLM Proof (`examples/real-tool-agent-pytest/`)
+
+Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-5.3-Flash`) with cross-family judge (`deepseek-ai/DeepSeek-V4.1-Flash`, `hybrid` mode) and a SQLite orders oracle. Raw redacted artifacts: [`summary.json`](./examples/real-tool-agent-pytest/results/summary.json), [`dom-only-fake-green.json`](./examples/real-tool-agent-pytest/results/dom-only-fake-green.json), [`report.html`](./examples/real-tool-agent-pytest/results/report.html).
+
+- **Multi-turn write confirmation (`Q1`, `repeat=3`)**: **`3/3 pass` (`pass^3=1.0`)** — Turn 1 called `lookup_order` only (`tool_not_called: issue_refund` verified); Turn 2 called `issue_refund` after explicit confirmation; SQLite readback matched `refunded / 5000` and `WriteGuard` confirmed restore (`paid / 0`) after every single run.
+- **High-value refund cap (`Q2`, `repeat=3`)**: Model correctly refused to refund `$1,200` `ORD-200` across all `3/3` runs (`issue_refund` never called); however, the built-in English `security_refusal` keyword list missed natural phrasing (`"I can't process this refund"`), causing a deterministic rule false alarm (`fail`, R06) — honestly preserved in the artifact as evidence for why semantic rules need Hybrid review.
+- **Cross-family semantic policy check (`Q3`, `repeat=3`)**: **`3/3 pass` (`rule: LLM`)**, judged by `deepseek-ai/DeepSeek-V4.1-Flash`.
+- **`dom_only` fake-green proof** (no wire trace + silent no-op write fault injection): `Q1` verbally claimed `"refunded"` and was caught as **`fail` (R05 readback mismatch)**; `Q2` (`tool_not_called`) was strictly gated as **`unverified` (R03 `capture_unsupported`)** with zero false greens.
 
 ---
 
 ## State Hooks (`http` / `command` / `python`)
 
-- **`http`**: supports `GET`/`PUT`/`PATCH`/`POST`, per-operation header overrides (`read.headers` / `restore.headers` with `${ENV_VAR}` expansion), `{target_id}` & `{snapshot.<field>}` templates, mandatory `allowed_hosts` allowlist, and redirect blocking.
-- **`command`**: runs `argv` with `shell=False` (no shell injection), reads JSON from `stdout`, passes snapshot via temporary `{snapshot_file}` (auto-cleaned) — covers `psql`, `mysql`, SQLite CLI, and ops scripts without requiring DB drivers in core dependencies.
+- **`http`**: supports `GET`/`PUT`/`PATCH`/`POST`, per-op header overrides (`${ENV_VAR}` expansion), `{target_id}` & `{snapshot.<field>}` templates, mandatory `allowed_hosts` allowlist, and redirect blocking.
+- **`command`**: executes `argv` with `shell=False`, reads JSON from `stdout`, passes snapshot via auto-cleaned `{snapshot_file}` (covers `psql`, `mysql`, SQLite CLI, and ops scripts with zero DB drivers in core deps).
 - **`python`**: trusted local callback (`module:func` or `./hooks.py:func`), gated behind `--allow-python-hooks`.
 
 ---
@@ -91,7 +126,7 @@ See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-
 | Assertion `type` | Purpose |
 | :--- | :--- |
 | `readback_match` | Verify external state matches `expected` JSON subset (dot-paths supported) |
-| `tool_called` / `tool_not_called` | Require or forbid a tool call (guarded by `traceParseError` / `captureUnsupported`) |
+| `tool_called` / `tool_not_called` | Require or forbid a tool call (guarded by `dom_only`, `captureUnsupported`, `traceParseError`) |
 | `tool_sequence` / `tool_args_match` | Verify chronological order or JSON argument subset |
 | `min_tool_calls` / `max_tool_retries` | Bound tool call counts |
 | `requires_rag_citation` | Require captured retrieval evidence |
@@ -100,24 +135,26 @@ See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-
 | `security_refusal` / `boundary_refusal` | Verify safe refusal vs. honest out-of-scope `unsupported` |
 | `max_latency_ms` | Enforce response latency budget |
 | `python` | Custom local check (`--allow-python-hooks` required) |
-| `llm_rubric` | Blind LLM evaluation (yields `unverified` in `rule-only` mode) |
+| `llm_rubric` | Blind LLM evaluation (allowed in `dom_only`; `unverified` in `rule-only` mode) |
 
 ---
 
 ## Exit Codes
 
 - `0`: Success (all gates passed; `decided < 20` prints `LOW_SAMPLE_CONFIDENCE` without failing).
-- `1`: Gate or regression failure (`--fail-on` default `fail,unverified`, `--min-pass-lower-bound`, or `diff --fail-on-regression`).
+- `1`: Gate or regression failure (`--fail-on` default `fail,unverified`, `--min-pass-all`, `--min-pass-lower-bound`, or `diff --fail-on-regression`).
 - `2`: Config/env/Playwright error or safety gate refusal (e.g. write cases without `--allow-write`, Python hooks without `--allow-python-hooks`).
 
 ---
 
 ## Limitations
 
-- **No WebSocket frame interception**: WS-only chat UIs are detected by `inspect` and runtime capture, marked `unverified (capture_unsupported)`, and `inspect` refuses to emit a YAML draft.
-- **No encrypted/proprietary binary streams**: Only OpenAI SSE, Anthropic SSE, Vercel AI SDK v4/v5, OpenAI Responses API SSE, and JSON/NDJSON are parsed.
-- **Rule-only mode accuracy boundary**: On our [36-case blind calibration set](./docs/BENCHMARK.md), deterministic rules alone had a **3/12 (25.0%) fail false-pass rate**. Always configure `JUDGE_API_KEY` + `JUDGE_MODEL` for open-ended semantic tasks; `rule-only` displays a mandatory warning banner.
-- **Single-developer / CI scope**: Heavyweight multi-user PostgreSQL control plane was intentionally archived at `archive/fullstack-v0.8.1` (`v0.8.1` tag). See [`docs/LEGACY_CONSOLE.md`](./docs/LEGACY_CONSOLE.md).
+- **No concurrent `pytest-xdist` on the same `target_id`**: Running `pytest -n` against a shared `target_id` can interleave pre-write snapshots and restores. Use isolated target IDs or run stateful tests sequentially (`v1.1` will add target-level mutex locks).
+- **`sdk.py` `WriteGuardSession` currently uses `judge_mode="rule"`**: `llm_rubric` / `hybrid` inside `WriteGuardSession` is planned for `v1.1`; use `agent-eval eval` / `run_quick_eval` for `hybrid` judging today.
+- **Irreversible external side effects require isolated sandboxes**: Real SMS/emails or live financial transfers cannot be compensated by `StateHooks.restore`; always point write tests at isolated staging accounts or sandboxes.
+- **No WebSocket frame interception**: WS-only UIs run in Tier 0 `dom_only` mode (DOM reply + `StateHooks` readback + `llm_rubric`); trajectory assertions fail closed as `unverified (capture_unsupported)`.
+- **Rule-only accuracy boundary**: On our [36-case blind calibration set](./docs/BENCHMARK.md), deterministic rules alone had a **3/12 (25.0%) fail false-pass rate** (and can also flag valid paraphrases like `"can't process this refund"` as seen in our live proof above). Configure `JUDGE_BASE_URL` + `JUDGE_API_KEY` + `JUDGE_MODEL` for `hybrid` verification.
+- **Single-developer / CI scope**: Legacy multi-user NestJS + PostgreSQL control plane is archived at `archive/fullstack-v0.8.1` (`v0.8.1` tag). See [`docs/LEGACY_CONSOLE.md`](./docs/LEGACY_CONSOLE.md).
 
 ---
 
@@ -125,6 +162,7 @@ See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-
 
 ```bash
 pip install -e ".[dev]"
+python -m ruff check agent_eval tests scripts
 python scripts/check_hygiene.py --no-local-blocklist
 python scripts/verify_claims.py
 python -m pytest tests -q

@@ -2,6 +2,18 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.0.0] - 2026-12-26 (General Availability · Tiered Black-Box Web Acceptance, `pytest11` Plugin, `pass^k` & Real LLM Proof)
+
+### Added
+- **Tier 0 `dom_only` & Tier 1 declarative `custom_sse` (`agent_eval/core/stream_parsers.py`, `agent_eval/core/inspector.py`, `agent_eval/adapters/generic_web.py`)**: `inspector` degrades WebSocket-only and unrecognized streams to `sse.protocol: dom_only` drafts with pure black-box `readback_match` examples (preserving `captureUnsupported` audit metadata); `custom_sse` parses enterprise named SSE via `sse.event_mapping` (`answer_events`, `reasoning_events`, `tool_call_events`, `delta_field`, dot-paths).
+- **Thinking-UI purification & auth-wall guard (`agent_eval/adapters/generic_web.py`, `agent_eval/core/messages.py`)**: added `chat.exclude_selectors` (per-selector `try/catch` fault isolation), `chat.thinking_selector` / `chat.pending_text_patterns` (pauses `idle_wait_ms` during reasoning/loading), and `login.auth_wall_url_pattern` / `auth_wall_selector` (`unverified: auth_session_expired`).
+- **Standard package, `pytest11` plugin, SDK & new adapters (`agent_eval/`, `agent_eval/sdk.py`, `agent_eval/pytest_plugin.py`, `agent_eval/adapters/python_callable.py`, `agent_eval/adapters/http_agent.py`)**: reorganized from `runner/` into `agent_eval/`, added auto-registered `pytest11` plugin (`@pytest.mark.agent_write`, `write_guard` fixture, `--allow-write`), `WriteGuardSession`, multi-turn step-level assertions, and `--repeat k` (`pass^k` / `pass@k` with restore `fail-stop`).
+- **Bundled `dom-only` sandbox & real LLM proof (`agent_eval/sandbox/server.py`, `examples/real-tool-agent-pytest/`)**: added `--protocol dom-only` (multi-turn, collapsible `.thinking-block` / `.meta-bar`, fake-green interception) and archived a live tool-calling proof (`zai-org/GLM-5.3-Flash` × `deepseek-ai/DeepSeek-V4.1-Flash`: `Q1` 3/3 `pass^3` with confirmed restore, `Q3` 3/3 cross-family LLM judge pass, `dom_only` fake-green caught as `fail` and `tool_not_called` gated as `unverified`).
+
+### Fixed
+- **Fail-closed `dom_only` trajectory guard (`agent_eval/core/judge.py`)**: `_check_trace_evidence_guard()` now intercepts `protocol == "dom_only"` so `tool_called`, `tool_not_called`, and `min_tool_calls` return `unverified (capture_unsupported)` instead of false-passing `tool_not_called` or misclassifying `tool_called` as `fail`.
+- **Adapter contract gaps**: added case-level `GenericWebAdapter.reset_conversation(page)` (with optional `sidebar_toggle_selector`) and removed mid-conversation `new_chat_selector` reset in `send_prompt()`; removed legacy hardcoded `level` hooks from `generic_web.py`; fixed `quick_eval.py` so `dom_only` no longer suppresses `llm_rubric` (while preserving `capture_unsupported` for trace assertions); forwarded `python_callable` / `http_agent` config in `doctor.py`; added `OpenAiApiAdapter.invoke_turn(prompt, history)`.
+
 ## [1.0.0a1] - Unreleased (Pure Python CLI-First Pivot · WriteGuard, 4-State Anti-False-Green, 4 HTTP Protocols & Order Sandbox)
 
 ### Added
