@@ -58,76 +58,35 @@ def _pick_primary_http_capture(http_captures: list[dict[str, Any]]) -> dict[str,
     return scored[0][1]
 
 
-def build_inspect_outputs(
+_DOM_ONLY_EXAMPLE_COMMENT = (
+    "\n# --- Tier 0 `dom_only` pure black-box example case (cases.jsonl) ---\n"
+    "# Avoid `tool_called` assertions in `dom_only` mode (they return unverified).\n"
+    "# Verify real business state through back-door `state.hooks` + `readback_match`:\n"
+    '# {"seq": 1, "content": "Update target X to value Y", '
+    '"writeSpec": {"target_id": "X", "expected": {"status": "Y"}}, '
+    '"assertions": [{"type": "readback_match", "target_id": "X", "expected": {"status": "Y"}}]}\n'
+    "#\n"
+    "# To upgrade a proprietary named SSE stream to Tier 1 trace parsing, set in site-profile.yaml:\n"
+    "#   sse:\n"
+    "#     protocol: custom_sse\n"
+    "#     event_mapping:\n"
+    "#       answer_events: [answer_delta]\n"
+    "#       reasoning_events: [thinking_delta]\n"
+    "#       tool_call_events: [tool_call]\n"
+    "#       delta_field: delta\n"
+)
+
+
+def _write_draft_files(
     *,
     out_dir: Path,
     target_url: str,
-    http_captures: list[dict[str, Any]],
-    ws_urls: list[str],
-    selectors: dict[str, str] | None = None,
-    storage_state_path: str = "",
-) -> dict[str, Any]:
-    """Write inspect artifacts from captured traffic & DOM hints.
-
-    CRITICAL anti-false-green rule: when target is WebSocket-only (`ws_urls` non-empty
-    and no usable HTTP chat capture), DO NOT emit `agent-eval.yaml` or `site-profile.yaml`;
-    only emit `inspect-report.json` with `status: "unsupported"`.
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    sels = selectors or {}
-    primary = _pick_primary_http_capture(http_captures)
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    if primary is None and ws_urls:
-        report: dict[str, Any] = {
-            "schemaVersion": "1.0",
-            "generatedAt": now,
-            "targetUrl": target_url,
-            "status": "unsupported",
-            "captureUnsupported": "websocket_not_supported",
-            "detectedProtocol": "websocket",
-            "websocketUrls": ws_urls,
-            "candidateSelectors": sels,
-            "message": (
-                "Target chat traffic uses WebSocket, which is not supported for zero-intrusion "
-                "trace interception in v1.0. No agent-eval.yaml draft was generated."
-            ),
-        }
-        (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        return report
-
-    detected_proto = "unknown"
-    url_pattern = "/api/chat"
-    raw_fixture_rel = ""
-    content_type = ""
-    if primary is not None:
-        raw_body = str(primary.get("body") or "")
-        content_type = str(primary.get("content_type") or "")
-        detected_proto = detect_protocol(content_type, raw_body)
-        parsed_u = urllib.parse.urlparse(str(primary.get("url") or ""))
-        url_pattern = parsed_u.path or "/api/chat"
-
-        aes_dir = out_dir / ".agent-eval"
-        aes_dir.mkdir(parents=True, exist_ok=True)
-        raw_path = aes_dir / "captured-response.raw"
-        raw_path.write_text(redact_captured_body(raw_body), encoding="utf-8")
-        raw_fixture_rel = ".agent-eval/captured-response.raw"
-
-    report = {
-        "schemaVersion": "1.0",
-        "generatedAt": now,
-        "targetUrl": target_url,
-        "status": "ok" if detected_proto != "unknown" else "partial",
-        "detectedProtocol": detected_proto,
-        "contentType": content_type,
-        "urlPattern": url_pattern,
-        "rawFixture": raw_fixture_rel,
-        "websocketUrls": ws_urls,
-        "candidateSelectors": sels,
-        "storageState": storage_state_path,
-    }
-    (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-
+    sels: dict[str, str],
+    url_pattern: str,
+    profile_protocol: str,
+    storage_state_path: str,
+    include_dom_only_example: bool,
+) -> None:
     site_profile: dict[str, Any] = {
         "login": {
             "ready_selector": sels.get("input_selector") or "textarea, [contenteditable='true']",
@@ -137,15 +96,21 @@ def build_inspect_outputs(
             "send_selector": sels.get("send_selector") or 'button[type="submit"]',
             "assistant_message_selector": sels.get("assistant_message_selector") or ".assistant-message",
             "stop_selector": sels.get("stop_selector") or "",
+            "exclude_selectors": [],
+            "thinking_selector": "",
+            "pending_text_patterns": [],
             "idle_wait_ms": 2500,
             "poll_interval_ms": 300,
         },
         "sse": {
             "url_pattern": url_pattern,
-            "protocol": detected_proto if detected_proto != "unknown" else "auto",
+            "protocol": profile_protocol,
         },
     }
-    (out_dir / "site-profile.yaml").write_text(yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    (out_dir / "site-profile.yaml").write_text(
+        yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
 
     cfg_draft: dict[str, Any] = {
         "version": 1,
@@ -167,19 +132,123 @@ def build_inspect_outputs(
         },
         "state": {
             "allow_write": False,
-            # Uncomment and configure one backend (`http`, `command`, or `python`) for write cases:
-            # "hooks": {
-            #     "type": "http",
-            #     "allowed_hosts": ["127.0.0.1"],
-            #     "watch_fields": ["status"],
-            #     "read": {"method": "GET", "url": "http://127.0.0.1:8765/api/orders/{target_id}"},
-            #     "restore": {"method": "PUT", "url": "http://127.0.0.1:8765/api/orders/{target_id}/restore"},
-            # }
         },
         "doctor": {"smoke_prompt": "ping"},
         "gate": {"fail_on": ["fail", "unverified"], "min_pass_lower_bound": None},
     }
-    (out_dir / "agent-eval.yaml").write_text(yaml.safe_dump(cfg_draft, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    yaml_text = yaml.safe_dump(cfg_draft, sort_keys=False, allow_unicode=True)
+    yaml_text += (
+        "\n# Uncomment and configure one back-door backend (`http`, `command`, or `python`) for write cases:\n"
+        "# state:\n"
+        "#   allow_write: true\n"
+        "#   hooks:\n"
+        "#     type: http\n"
+        "#     allowed_hosts: [127.0.0.1]\n"
+        "#     watch_fields: [status]\n"
+        '#     read: {method: GET, url: "http://127.0.0.1:8765/api/orders/{target_id}"}\n'
+        '#     restore: {method: PUT, url: "http://127.0.0.1:8765/api/orders/{target_id}/restore"}\n'
+    )
+    if include_dom_only_example:
+        yaml_text += _DOM_ONLY_EXAMPLE_COMMENT
+    (out_dir / "agent-eval.yaml").write_text(yaml_text, encoding="utf-8")
+
+
+def build_inspect_outputs(
+    *,
+    out_dir: Path,
+    target_url: str,
+    http_captures: list[dict[str, Any]],
+    ws_urls: list[str],
+    selectors: dict[str, str] | None = None,
+    storage_state_path: str = "",
+) -> dict[str, Any]:
+    """Write inspect artifacts from captured traffic & DOM hints.
+
+    Tier 0 degradation: when target is WebSocket-only or uses an unrecognized
+    proprietary stream, emit `sse.protocol: dom_only` drafts plus pure black-box
+    `readback_match` example comments so evaluation can still proceed via DOM + StateHooks.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sels = selectors or {}
+    primary = _pick_primary_http_capture(http_captures)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if primary is None and ws_urls:
+        report: dict[str, Any] = {
+            "schemaVersion": "1.0",
+            "generatedAt": now,
+            "targetUrl": target_url,
+            "status": "partial",
+            "observationTier": "dom_only",
+            "transport": "websocket",
+            "captureUnsupported": "websocket_not_supported",
+            "detectedProtocol": "dom_only",
+            "websocketUrls": ws_urls,
+            "candidateSelectors": sels,
+            "storageState": storage_state_path,
+            "message": (
+                "Target chat traffic uses WebSocket (wire-level trace capture unsupported). "
+                "Generated Tier 0 `sse.protocol: dom_only` drafts for DOM reply + StateHooks verification."
+            ),
+        }
+        (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_draft_files(
+            out_dir=out_dir,
+            target_url=target_url,
+            sels=sels,
+            url_pattern="/api/chat",
+            profile_protocol="dom_only",
+            storage_state_path=storage_state_path,
+            include_dom_only_example=True,
+        )
+        return report
+
+    detected_proto = "unknown"
+    url_pattern = "/api/chat"
+    raw_fixture_rel = ""
+    content_type = ""
+    if primary is not None:
+        raw_body = str(primary.get("body") or "")
+        content_type = str(primary.get("content_type") or "")
+        detected_proto = detect_protocol(content_type, raw_body)
+        parsed_u = urllib.parse.urlparse(str(primary.get("url") or ""))
+        url_pattern = parsed_u.path or "/api/chat"
+
+        aes_dir = out_dir / ".agent-eval"
+        aes_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = aes_dir / "captured-response.raw"
+        raw_path.write_text(redact_captured_body(raw_body), encoding="utf-8")
+        raw_fixture_rel = ".agent-eval/captured-response.raw"
+
+    degrade_to_dom_only = detected_proto == "unknown"
+    profile_protocol = "dom_only" if degrade_to_dom_only else detected_proto
+
+    report = {
+        "schemaVersion": "1.0",
+        "generatedAt": now,
+        "targetUrl": target_url,
+        "status": "ok" if not degrade_to_dom_only else "partial",
+        "observationTier": "dom_only" if degrade_to_dom_only else "wire_trace",
+        "detectedProtocol": detected_proto,
+        "recommendedProtocol": profile_protocol,
+        "contentType": content_type,
+        "urlPattern": url_pattern,
+        "rawFixture": raw_fixture_rel,
+        "websocketUrls": ws_urls,
+        "candidateSelectors": sels,
+        "storageState": storage_state_path,
+    }
+    (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    _write_draft_files(
+        out_dir=out_dir,
+        target_url=target_url,
+        sels=sels,
+        url_pattern=url_pattern,
+        profile_protocol=profile_protocol,
+        storage_state_path=storage_state_path,
+        include_dom_only_example=degrade_to_dom_only,
+    )
     return report
 
 

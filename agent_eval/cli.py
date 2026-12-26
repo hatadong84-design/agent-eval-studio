@@ -109,7 +109,7 @@ def main() -> int:
     # --- sandbox ---
     p_sb = sub.add_parser("sandbox", help="Run the bundled Order/Refund black-box Web Agent sandbox")
     p_sb.add_argument("--port", type=int, default=8765)
-    p_sb.add_argument("--protocol", default="openai-sse", choices=["openai-sse", "vercel-v4", "vercel-v5", "json"])
+    p_sb.add_argument("--protocol", default="openai-sse", choices=["openai-sse", "vercel-v4", "vercel-v5", "json", "dom-only"])
     p_sb.add_argument("--state-mode", default="http", choices=["http", "command"])
     p_sb.add_argument("--out-dir", default=".agent-eval/sandbox")
     p_sb.add_argument("--inject-fake-green", action="store_true")

@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +15,9 @@ import yaml
 from agent_eval.adapters.base import AdapterConfig, SiteAdapter
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Block HTTP redirects on state_hooks requests to enforce host allowlist strictly."""
+class AuthSessionExpiredError(RuntimeError):
+    """Raised when a configured auth wall URL or selector indicates session expiry."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        return None
 
 DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
     "login": {
@@ -28,12 +25,15 @@ DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
         "password_selector": 'input[name="password"], input[type="password"]',
         "submit_selector": 'button[type="submit"]',
         "ready_selector": "textarea, [contenteditable='true']",
+        "auth_wall_url_pattern": "",
+        "auth_wall_selector": "",
     },
     "controls": {
         "model_selector": 'select[name="model"]',
         "model_option_selector": "",
         "effort_selector": 'select[name="reasoning_effort"]',
         "effort_option_selector": "",
+        "sidebar_toggle_selector": "",
         "new_chat_selector": "",
         "new_chat_confirm_selector": "",
     },
@@ -42,6 +42,9 @@ DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
         "input_selector": "textarea",
         "send_selector": 'button[type="submit"]',
         "assistant_message_selector": ".assistant-message",
+        "exclude_selectors": [],
+        "thinking_selector": "",
+        "pending_text_patterns": [],
         "stop_selector": "",
         "stop_grace_ms": 1500,
         "done_selector": "",
@@ -50,8 +53,10 @@ DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
     },
     "sse": {
         "url_pattern": "/api/chat",
+        "protocol": "auto",
         "event_type_field": "type",
         "delta_field": "delta",
+        "event_mapping": {},
     },
 }
 
@@ -101,9 +106,6 @@ class GenericWebAdapter(SiteAdapter):
             self.profile = _deep_merge(DEFAULT_GENERIC_SELECTORS, config.extra["profile"])
         else:
             self.profile = load_generic_web_profile(config.extra.get("config_path"))
-        hooks = self.profile.get("state_hooks") if isinstance(self.profile.get("state_hooks"), dict) else {}
-        self.state_source_name = str(hooks.get("source_name") or "generic_web_state_api")
-        self._last_read_level: dict[str, Any] = {}
         self._captured_responses: list[Any] = []
         self._captured_ws_urls: list[str] = []
         self._response_handler: Any = None
@@ -115,83 +117,110 @@ class GenericWebAdapter(SiteAdapter):
         self._last_trace: dict[str, Any] = {}
         self.storage_state_path = str(config.extra.get("storage_state_path") or "").strip()
 
-    def _validate_hook_url(self, raw_url: str, hooks: dict[str, Any]) -> str:
-        parsed = urllib.parse.urlparse(raw_url)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError(f"state_hooks URL scheme must be http/https, got {parsed.scheme!r}")
-        if not parsed.hostname:
-            raise ValueError(f"state_hooks URL missing hostname: {raw_url!r}")
-        allowed_hosts = hooks.get("allowed_hosts")
-        norm_allowed = (
-            {str(h).strip().lower() for h in allowed_hosts if str(h).strip()}
-            if isinstance(allowed_hosts, list)
-            else set()
-        )
-        if not norm_allowed:
-            raise ValueError("state_hooks requires a non-empty allowed_hosts allowlist (fail-closed)")
-        if parsed.hostname.lower() not in norm_allowed:
-            raise ValueError(f"state_hooks host {parsed.hostname!r} not in allowed_hosts")
-        return raw_url
+    def _check_auth_wall(self, page: Any) -> None:
+        if page is None:
+            return
+        login_cfg = self.profile.get("login") or {}
+        url_pat = str(login_cfg.get("auth_wall_url_pattern") or "").strip()
+        if url_pat:
+            cur_url = str(getattr(page, "url", "") or "")
+            try:
+                matched = bool(re.search(url_pat, cur_url))
+            except re.error:
+                matched = url_pat in cur_url
+            if matched:
+                raise AuthSessionExpiredError(
+                    f"auth_session_expired: redirected to login URL ({cur_url})"
+                )
+        wall_sel = str(login_cfg.get("auth_wall_selector") or "").strip()
+        if wall_sel:
+            try:
+                loc = page.locator(wall_sel)
+                if loc.count() > 0 and loc.first.is_visible():
+                    raise AuthSessionExpiredError(
+                        f"auth_session_expired: login wall selector visible ({wall_sel})"
+                    )
+            except AuthSessionExpiredError:
+                raise
+            except Exception:
+                pass
 
-    def _open_hook_request(self, req_or_url: Any, timeout_sec: float) -> dict[str, Any]:
-        opener = urllib.request.build_opener(_NoRedirectHandler)
+    def _is_pending(self, page: Any, cur_text: str) -> bool:
+        chat = self.profile.get("chat") or {}
+        think_sel = str(chat.get("thinking_selector") or "").strip()
+        if think_sel and page is not None:
+            try:
+                loc = page.locator(think_sel)
+                if loc.count() > 0 and loc.first.is_visible():
+                    return True
+            except Exception:
+                pass
+        patterns = chat.get("pending_text_patterns")
+        if isinstance(patterns, list) and cur_text:
+            for pat in patterns:
+                pat_s = str(pat or "").strip()
+                if not pat_s:
+                    continue
+                try:
+                    if re.search(pat_s, cur_text, flags=re.IGNORECASE):
+                        return True
+                except re.error:
+                    if pat_s.lower() in cur_text.lower():
+                        return True
+        return False
+
+    def reset_conversation(self, page: Any = None) -> None:
+        """Reset conversation state before a new test case (never mid-conversation)."""
+        target_page = page if page is not None else self._response_page
+        self._turn_index = 0
+        self._pre_send_count = 0
+        self._pre_send_last_text = ""
+        self._captured_responses.clear()
+        self._captured_ws_urls.clear()
+        self._last_trace = {}
+        if target_page is None:
+            return
+        controls = self.profile.get("controls") or {}
+        chat = self.profile.get("chat") or {}
+        input_sel = chat.get("input_selector") or "textarea"
+        new_chat = str(controls.get("new_chat_selector") or "").strip()
+        new_chat_confirm = str(controls.get("new_chat_confirm_selector") or "").strip()
+        sidebar_toggle = str(controls.get("sidebar_toggle_selector") or "").strip()
+        if not new_chat:
+            return
+
+        new_chat_visible = False
         try:
-            with opener.open(req_or_url, timeout=timeout_sec) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            if 300 <= int(exc.code) < 400:
-                raise ValueError(
-                    f"state_hooks HTTP redirect blocked ({exc.code}) for host allowlist safety"
-                ) from exc
-            raise
+            nc_loc = target_page.locator(new_chat)
+            new_chat_visible = nc_loc.count() > 0 and nc_loc.first.is_visible()
+        except Exception:
+            new_chat_visible = False
 
-    def _http_get_json(self, url: str, timeout_sec: float) -> dict[str, Any]:
-        return self._open_hook_request(url, timeout_sec)
+        if not new_chat_visible and sidebar_toggle:
+            try:
+                sb_loc = target_page.locator(sidebar_toggle)
+                if sb_loc.count() > 0 and sb_loc.first.is_visible():
+                    sb_loc.first.click()
+                    target_page.wait_for_timeout(300)
+            except Exception:
+                pass
 
-    def read_target_state(self, target_id: str) -> dict[str, Any] | None:
-        hooks = self.profile.get("state_hooks")
-        if not isinstance(hooks, dict) or not hooks.get("read_url"):
-            return None
-        tid = urllib.parse.quote(str(target_id), safe="")
-        url = self._validate_hook_url(str(hooks["read_url"]).format(target_id=tid), hooks)
-        timeout_sec = float(hooks.get("timeout_sec") or 5.0)
-        attempts = max(1, int(hooks.get("readback_poll_attempts") or 1))
-        interval_sec = max(0.0, float(hooks.get("readback_poll_interval_ms") or 0.0) / 1000.0)
-
-        prev_exists = target_id in self._last_read_level
-        prev_level = self._last_read_level.get(target_id)
-        data: dict[str, Any] | None = None
-        for idx in range(attempts):
-            data = self._http_get_json(url, timeout_sec)
-            if not prev_exists:
-                break
-            if isinstance(data, dict) and data.get("level") != prev_level:
-                break
-            if idx + 1 < attempts and interval_sec > 0:
-                time.sleep(interval_sec)
-        if isinstance(data, dict):
-            if not prev_exists:
-                self._last_read_level[target_id] = data.get("level")
-            else:
-                self._last_read_level.pop(target_id, None)
-        return data
-
-    def restore_target_state(self, target_id: str, value: Any) -> dict[str, Any] | None:
-        hooks = self.profile.get("state_hooks")
-        if not isinstance(hooks, dict) or not hooks.get("restore_url"):
-            return None
-        tid = urllib.parse.quote(str(target_id), safe="")
-        url = self._validate_hook_url(str(hooks["restore_url"]).format(target_id=tid), hooks)
-        timeout_sec = float(hooks.get("timeout_sec") or 5.0)
-        payload = json.dumps({"target": str(target_id), "level": value}).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        self._last_read_level.pop(target_id, None)
-        return self._open_hook_request(req, timeout_sec)
+        try:
+            nc_loc = target_page.locator(new_chat)
+            if nc_loc.count() > 0:
+                nc_loc.first.click()
+                target_page.wait_for_timeout(400)
+                if target_page.locator(input_sel).count() == 0 and new_chat_confirm:
+                    confirm_loc = target_page.locator(new_chat_confirm)
+                    if confirm_loc.count() > 0:
+                        confirm_loc.first.click()
+                        target_page.wait_for_timeout(300)
+                try:
+                    target_page.locator(input_sel).first.wait_for(state="visible", timeout=10_000)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def sse_url_pattern(self) -> str:
         return str(self.profile.get("sse", {}).get("url_pattern") or "/api/chat")
@@ -201,7 +230,11 @@ class GenericWebAdapter(SiteAdapter):
         page.goto(config.base_url, wait_until="domcontentloaded", timeout=min(config.timeout_ms, 30_000))
         ready_sel = login_cfg.get("ready_selector", "")
         if ready_sel and page.locator(ready_sel).count() > 0 and page.locator(ready_sel).first.is_visible():
+            self._check_auth_wall(page)
             return True
+
+        if not (config.login_user or config.login_pass):
+            self._check_auth_wall(page)
 
         if config.login_user and login_cfg.get("username_selector"):
             page.locator(login_cfg["username_selector"]).first.fill(config.login_user)
@@ -211,6 +244,7 @@ class GenericWebAdapter(SiteAdapter):
             page.locator(login_cfg["submit_selector"]).first.click()
         if ready_sel:
             page.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
+        self._check_auth_wall(page)
         return True
 
     def _select_control_value(
@@ -437,15 +471,40 @@ class GenericWebAdapter(SiteAdapter):
                 raise ValueError(f"Unsupported setup_steps action: {action!r}")
 
     def _safe_extract_last_message(self, page: Any) -> tuple[int, str]:
-        msg_sel = self.profile["chat"]["assistant_message_selector"]
+        chat = self.profile["chat"]
+        msg_sel = chat["assistant_message_selector"]
+        exclude_sels = chat.get("exclude_selectors")
+        norm_excludes = (
+            [str(s).strip() for s in exclude_sels if str(s).strip()]
+            if isinstance(exclude_sels, list)
+            else []
+        )
         loc = page.locator(msg_sel)
         cnt = loc.count()
         if cnt <= 0:
             return 0, ""
+        last_loc = loc.nth(cnt - 1)
+        if norm_excludes:
+            try:
+                eval_fn = getattr(last_loc, "evaluate", None)
+                if callable(eval_fn):
+                    cleaned = eval_fn(
+                        """(el, sels) => {
+                            const clone = el.cloneNode(true);
+                            for (const sel of sels) {
+                                clone.querySelectorAll(sel).forEach(n => n.remove());
+                            }
+                            return (clone.innerText || clone.textContent || '').trim();
+                        }""",
+                        norm_excludes,
+                    )
+                    return cnt, str(cleaned or "").strip()
+            except Exception:
+                pass
         try:
-            text = str(loc.nth(cnt - 1).inner_text(timeout=1500) or "").strip()
+            text = str(last_loc.inner_text(timeout=1500) or "").strip()
         except TypeError:
-            text = str(loc.nth(cnt - 1).inner_text() or "").strip()
+            text = str(last_loc.inner_text() or "").strip()
         except Exception:
             text = ""
         return cnt, text
@@ -457,6 +516,27 @@ class GenericWebAdapter(SiteAdapter):
         sse_cfg = self.profile.get("sse") if isinstance(self.profile.get("sse"), dict) else {}
         configured_proto = str(sse_cfg.get("protocol") or "auto").strip().lower()
         response_mapping = sse_cfg.get("response_mapping") if isinstance(sse_cfg.get("response_mapping"), dict) else None
+        event_mapping = sse_cfg.get("event_mapping") if isinstance(sse_cfg.get("event_mapping"), dict) else None
+
+        if configured_proto == "dom_only":
+            self._captured_responses = []
+            self._captured_ws_urls = []
+            trace_obj: dict[str, Any] = {
+                "version": 1,
+                "evidence": "blackbox",
+                "protocol": "dom_only",
+                "endpoint": self.sse_url_pattern(),
+                "modelId": "",
+                "toolCalls": [],
+                "retrievalQueries": [],
+                "retrievalContexts": [],
+                "sseDeltaCount": 0,
+                "sseReadErrors": 0,
+                "requestedModels": [],
+                "sseModels": [],
+            }
+            self._last_trace = trace_obj
+            return dict(self._last_trace)
 
         requested_models: list[str] = []
         raw_items: list[tuple[str, str]] = []
@@ -482,6 +562,7 @@ class GenericWebAdapter(SiteAdapter):
         tool_calls: list[dict[str, Any]] = []
         retrieval_contexts: list[dict[str, Any]] = []
         retrieval_queries: list[dict[str, Any]] = []
+        reasoning_parts: list[str] = []
         sse_models_set: set[str] = set()
         sse_delta_count = 0
         detected_proto = configured_proto
@@ -495,10 +576,14 @@ class GenericWebAdapter(SiteAdapter):
                 protocol=configured_proto,
                 turn=1,
                 response_mapping=response_mapping,
+                event_mapping=event_mapping,
             )
             detected_proto = parsed.protocol
             if parsed.model_id:
                 sse_models_set.add(parsed.model_id)
+            rs = parsed.reasoning_text()
+            if rs:
+                reasoning_parts.append(rs)
             sse_delta_count += parsed.sse_delta_count
             tool_calls.extend(parsed.tool_calls)
             retrieval_queries.extend(parsed.retrieval_queries)
@@ -516,7 +601,7 @@ class GenericWebAdapter(SiteAdapter):
             if ((sse_delta_count > 0 or tool_calls or retrieval_contexts) and not trace_parse_error and not capture_unsupported)
             else "blackbox"
         )
-        trace_obj: dict[str, Any] = {
+        trace_obj = {
             "version": 1,
             "evidence": evidence,
             "protocol": detected_proto,
@@ -530,6 +615,8 @@ class GenericWebAdapter(SiteAdapter):
             "requestedModels": requested_models,
             "sseModels": sse_models,
         }
+        if reasoning_parts:
+            trace_obj["reasoningSummary"] = "\n".join(reasoning_parts)
         if trace_parse_error:
             trace_obj["traceParseError"] = trace_parse_error
         if capture_unsupported:
@@ -542,24 +629,9 @@ class GenericWebAdapter(SiteAdapter):
         return dict(self._last_trace)
 
     def send_prompt(self, page: Any, prompt: str) -> None:
-        controls = self.profile["controls"]
+        self._check_auth_wall(page)
         chat = self.profile["chat"]
         input_sel = chat["input_selector"]
-
-        new_chat = controls.get("new_chat_selector")
-        new_chat_confirm = controls.get("new_chat_confirm_selector")
-        if self._turn_index > 0 and new_chat and page.locator(new_chat).count() > 0:
-            page.locator(new_chat).first.click()
-            page.wait_for_timeout(400)
-            if page.locator(input_sel).count() == 0 and new_chat_confirm:
-                confirm_loc = page.locator(new_chat_confirm)
-                if confirm_loc.count() > 0:
-                    confirm_loc.first.click()
-                    page.wait_for_timeout(300)
-            try:
-                page.locator(input_sel).first.wait_for(state="visible", timeout=10_000)
-            except Exception:
-                pass
 
         # Capture pre-send baseline before dispatching the new prompt
         self._pre_send_count, self._pre_send_last_text = self._safe_extract_last_message(page)
@@ -599,7 +671,7 @@ class GenericWebAdapter(SiteAdapter):
             return
 
         # Poll until a NEW assistant message appears (beyond pre-send baseline)
-        # and remains unchanged for `idle_wait_ms` (capped by `timeout_ms`).
+        # and remains unchanged (and not pending/thinking) for `idle_wait_ms`.
         idle_ms = max(100, int(chat.get("idle_wait_ms") or 3500))
         poll_ms = max(50, int(chat.get("poll_interval_ms") or 300))
         deadline = time.monotonic() + (max(timeout_ms, poll_ms) / 1000.0)
@@ -608,11 +680,15 @@ class GenericWebAdapter(SiteAdapter):
         saw_new = False
 
         while time.monotonic() < deadline:
+            self._check_auth_wall(page)
             cnt, cur_text = self._safe_extract_last_message(page)
             if cnt > self._pre_send_count or (cnt > 0 and cur_text and cur_text != self._pre_send_last_text):
                 saw_new = True
             if saw_new and cur_text:
-                if cur_text != last_text:
+                if self._is_pending(page, cur_text):
+                    last_text = cur_text
+                    last_change = time.monotonic()
+                elif cur_text != last_text:
                     last_text = cur_text
                     last_change = time.monotonic()
                 elif (time.monotonic() - last_change) * 1000.0 >= idle_ms:

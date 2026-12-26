@@ -507,23 +507,14 @@ def test_write_guard_baseline_unavailable_no_write_skip_and_residual_retry() -> 
     assert gres3.unverified_reason == "write_restore_unconfirmed"
 
 
-def test_generic_web_state_hooks_reject_file_scheme() -> None:
-    from agent_eval.adapters import AdapterConfig
-    from agent_eval.adapters.generic_web import GenericWebAdapter
+def test_http_state_hooks_reject_file_scheme() -> None:
+    from agent_eval.core.state_hooks import HttpStateHook
 
-    adapter = GenericWebAdapter(
-        AdapterConfig(
-            site_key="generic_web",
-            base_url="http://127.0.0.1:8080",
-            extra={
-                "profile": {
-                    "state_hooks": {
-                        "read_url": "file:///etc/passwd",
-                        "allowed_hosts": ["127.0.0.1"],
-                    }
-                }
-            },
-        )
+    hook = HttpStateHook(
+        {
+            "read_url": "file:///etc/passwd",
+            "allowed_hosts": ["127.0.0.1"],
+        }
     )
     with pytest.raises(ValueError, match="http/https"):
-        adapter.read_target_state("EXT-01")
+        hook.read("EXT-01")

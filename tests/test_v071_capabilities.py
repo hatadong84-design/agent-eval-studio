@@ -415,8 +415,6 @@ def test_generic_web_state_hooks_require_allowed_hosts_and_block_redirects(tmp_p
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    from agent_eval.adapters import AdapterConfig
-    from agent_eval.adapters.generic_web import GenericWebAdapter
     base = "http://127.0.0.1:18080"
 
     class _RedirectHandler(BaseHTTPRequestHandler):
@@ -431,60 +429,36 @@ def test_generic_web_state_hooks_require_allowed_hosts_and_block_redirects(tmp_p
     redir_srv = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
     redir_port = int(redir_srv.server_address[1])
     threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+    from agent_eval.core.state_hooks import HttpStateHook
+
     try:
         # Missing allowed_hosts -> fail-closed
-        no_hosts = GenericWebAdapter(
-            AdapterConfig(
-                site_key="generic_web",
-                base_url=base,
-                extra={
-                    "profile": {
-                        "state_hooks": {
-                            "read_url": f"{base}/api/devices/{{target_id}}",
-                            "restore_url": f"{base}/api/devices/{{target_id}}/restore",
-                        }
-                    }
-                },
-            )
-        )
         with pytest.raises(ValueError, match="allowed_hosts"):
-            no_hosts.read_target_state("EXT-01")
+            HttpStateHook(
+                {
+                    "read_url": f"{base}/api/devices/{{target_id}}",
+                    "restore_url": f"{base}/api/devices/{{target_id}}/restore",
+                }
+            )
 
         # Empty allowed_hosts -> fail-closed
-        empty_hosts = GenericWebAdapter(
-            AdapterConfig(
-                site_key="generic_web",
-                base_url=base,
-                extra={
-                    "profile": {
-                        "state_hooks": {
-                            "read_url": f"{base}/api/devices/{{target_id}}",
-                            "allowed_hosts": [],
-                        }
-                    }
-                },
-            )
-        )
         with pytest.raises(ValueError, match="allowed_hosts"):
-            empty_hosts.read_target_state("EXT-01")
+            HttpStateHook(
+                {
+                    "read_url": f"{base}/api/devices/{{target_id}}",
+                    "allowed_hosts": [],
+                }
+            )
 
         # Redirect to another host -> blocked
-        redir_adapter = GenericWebAdapter(
-            AdapterConfig(
-                site_key="generic_web",
-                base_url=f"http://127.0.0.1:{redir_port}",
-                extra={
-                    "profile": {
-                        "state_hooks": {
-                            "read_url": f"http://127.0.0.1:{redir_port}/api/devices/{{target_id}}",
-                            "allowed_hosts": ["127.0.0.1"],
-                        }
-                    }
-                },
-            )
+        redir_hook = HttpStateHook(
+            {
+                "read_url": f"http://127.0.0.1:{redir_port}/api/devices/{{target_id}}",
+                "allowed_hosts": ["127.0.0.1"],
+            }
         )
         with pytest.raises(ValueError, match="redirect"):
-            redir_adapter.read_target_state("EXT-01")
+            redir_hook.read("EXT-01")
     finally:
         redir_srv.shutdown()
         redir_srv.server_close()

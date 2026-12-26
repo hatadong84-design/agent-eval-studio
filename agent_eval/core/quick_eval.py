@@ -955,7 +955,13 @@ def run_quick_eval(
                         and verdict_obj.get("unverified_reason") == "needs_human_review"
                     )
                 )
-                if needs_llm and not trace.get("captureUnsupported") and not trace.get("traceParseError"):
+                allow_llm = (
+                    needs_llm
+                    and verdict_obj.get("unverified_reason") != "capture_unsupported"
+                    and not trace.get("traceParseError")
+                    and (not trace.get("captureUnsupported") or trace.get("protocol") == "dom_only")
+                )
+                if allow_llm:
                     verdict_obj = _call_llm_rubric_judge(
                         question=question,
                         answer=answer,
@@ -997,10 +1003,22 @@ def run_quick_eval(
         return assertions
 
     def _exec_turns(page_obj: Any, turns: list[dict[str, Any]], *, take_shot: bool) -> dict[str, Any]:
+        import inspect as _inspect
+
+        from agent_eval.adapters.generic_web import AuthSessionExpiredError
+
         assert adapter is not None
         reset_fn = getattr(adapter, "reset_conversation", None)
         if callable(reset_fn):
-            reset_fn()
+            params = list(_inspect.signature(reset_fn).parameters.values())
+            accepts_page = any(
+                p.kind in (_inspect.Parameter.POSITIONAL_ONLY, _inspect.Parameter.POSITIONAL_OR_KEYWORD, _inspect.Parameter.VAR_POSITIONAL)
+                for p in params
+            )
+            if accepts_page:
+                reset_fn(page_obj)
+            else:
+                reset_fn()
         invoke_fn = getattr(adapter, "invoke_turn", None)
         is_multiturn = len(turns) > 1 or bool(turns[0].get("assertions"))
         t0 = time.perf_counter()
@@ -1034,6 +1052,17 @@ def run_quick_eval(
                     adapter.wait_for_response(page_obj, timeout_ms)
                     t_ans = adapter.extract_answer(page_obj)
                     t_tr = adapter.get_last_trace()
+            except AuthSessionExpiredError as exc:
+                st = "failed"
+                err = str(exc) or "auth_session_expired"
+                t_tr = adapter.get_last_trace()
+                early_verdict = {
+                    "auto_verdict": "unverified",
+                    "auto_layer": "runtime",
+                    "auto_rule": "R03",
+                    "auto_reason": f"Unverified (auth_session_expired): {err}",
+                    "unverified_reason": "auth_session_expired",
+                }
             except TimeoutError as exc:
                 st = "failed"
                 err = str(exc) or "timeout_waiting_for_stable_dom_answer"
@@ -1188,18 +1217,50 @@ def run_quick_eval(
                 ctx_kwargs["storage_state"] = str(Path(storage_state_path))
             context = browser.new_context(**ctx_kwargs)
             try:
-                page = context.new_page()
-                adapter.login(page, adapter.config)
-                setup_fn = getattr(adapter, "run_setup_steps", None)
-                if callable(setup_fn):
-                    setup_fn(page, model=model)
-                attach_fn = getattr(adapter, "attach_response_listener", None)
-                if callable(attach_fn):
-                    attach_fn(page)
+                from agent_eval.adapters.generic_web import AuthSessionExpiredError
 
-                for idx, case in enumerate(cases, start=1):
-                    seq = int(case.get("seq") or idx)
-                    results.append(_run_case_with_repeat(case, seq, page, take_shot=screenshots))
+                page = context.new_page()
+                try:
+                    adapter.login(page, adapter.config)
+                except AuthSessionExpiredError as exc:
+                    for idx, case in enumerate(cases, start=1):
+                        seq = int(case.get("seq") or idx)
+                        turns = _normalize_case_turns(case)
+                        question = turns[0]["user"] if len(turns) == 1 else " -> ".join(t["user"] for t in turns)
+                        results.append(
+                            _build_case_row(
+                                case,
+                                seq,
+                                question,
+                                "",
+                                "failed",
+                                str(exc),
+                                {},
+                                {},
+                                {},
+                                "",
+                                _extract_assertions(case),
+                                0.0,
+                                override_verdict={
+                                    "auto_verdict": "unverified",
+                                    "auto_layer": "runtime",
+                                    "auto_rule": "R03",
+                                    "auto_reason": f"Unverified (auth_session_expired): {exc}",
+                                    "unverified_reason": "auth_session_expired",
+                                },
+                            )
+                        )
+                else:
+                    setup_fn = getattr(adapter, "run_setup_steps", None)
+                    if callable(setup_fn):
+                        setup_fn(page, model=model)
+                    attach_fn = getattr(adapter, "attach_response_listener", None)
+                    if callable(attach_fn):
+                        attach_fn(page)
+
+                    for idx, case in enumerate(cases, start=1):
+                        seq = int(case.get("seq") or idx)
+                        results.append(_run_case_with_repeat(case, seq, page, take_shot=screenshots))
             finally:
                 context.close()
                 browser.close()

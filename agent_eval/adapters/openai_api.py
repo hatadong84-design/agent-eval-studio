@@ -33,6 +33,12 @@ class OpenAiApiAdapter(SiteAdapter):
         self.system_prompt = str(config.extra.get("system_prompt") or "").strip()
         self._last_answer = ""
         self._last_trace: dict[str, Any] = {}
+        self._history: list[dict[str, Any]] = []
+
+    def reset_conversation(self) -> None:
+        self._history = []
+        self._last_answer = ""
+        self._last_trace = {}
 
     def get_last_trace(self) -> dict[str, Any]:
         return dict(self._last_trace) if isinstance(self._last_trace, dict) else {}
@@ -53,10 +59,23 @@ class OpenAiApiAdapter(SiteAdapter):
             self.model = model_key.strip()
         return {"modelId": self.model, "reasoningEffort": reasoning_effort}
 
-    def send_prompt(self, page: Any, prompt: str) -> None:
-        result = self.invoke_chat_completions(prompt)
+    def invoke_turn(self, prompt: str, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        active_history = list(self._history if history is None else history)
+        result = self.invoke_chat_completions(prompt, history=active_history)
         self._last_answer = result["answer"]
         self._last_trace = result["trace"]
+        if history is None:
+            self._history.append({"role": "user", "content": prompt})
+            self._history.append({"role": "assistant", "content": self._last_answer})
+        return {
+            "answer": self._last_answer,
+            "trace": self._last_trace,
+            "status": "completed",
+            "error": "",
+        }
+
+    def send_prompt(self, page: Any, prompt: str) -> None:
+        self.invoke_turn(prompt)
 
     def wait_for_response(self, page: Any, timeout_ms: int) -> None:
         return None
@@ -151,7 +170,12 @@ class OpenAiApiAdapter(SiteAdapter):
             },
         }
 
-    def invoke_chat_completions(self, prompt: str) -> dict[str, Any]:
+    def invoke_chat_completions(
+        self,
+        prompt: str,
+        *,
+        history: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """Send a streaming POST request to `{base_url}/chat/completions`."""
         endpoint = self.config.base_url.rstrip("/")
         if not endpoint.endswith("/chat/completions"):
@@ -160,6 +184,9 @@ class OpenAiApiAdapter(SiteAdapter):
         messages: list[dict[str, str]] = []
         if self.system_prompt:
             messages.append({"role": "system", "content": self.system_prompt})
+        for msg in history or []:
+            if isinstance(msg, dict) and msg.get("role") and msg.get("content") is not None:
+                messages.append({"role": str(msg["role"]), "content": str(msg["content"])})
         messages.append({"role": "user", "content": prompt})
 
         body = json.dumps(

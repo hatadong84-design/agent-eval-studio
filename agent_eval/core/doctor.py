@@ -106,10 +106,19 @@ def run_doctor(
                 extra["config_path"] = str(resolve_preset_path(str(target["preset"])))
             if target.get("storage_state"):
                 extra["storage_state_path"] = str(target["storage_state"])
+            if target.get("callable"):
+                extra["target"] = target["callable"]
+                extra["allow_python_hooks"] = allow_python_hooks
+                if base_dir is not None:
+                    extra["base_dir"] = str(base_dir)
+            if target.get("http") is not None:
+                extra["http"] = target["http"]
+            adapter_key = str(target["adapter"])
+            default_url = "" if adapter_key == "python_callable" else "http://127.0.0.1:3000"
             adapter = create_adapter(
                 AdapterConfig(
-                    site_key=str(target["adapter"]),
-                    base_url=str(target.get("base_url") or "http://127.0.0.1:3000"),
+                    site_key=adapter_key,
+                    base_url=str(target.get("base_url") or default_url),
                     timeout_ms=int(target.get("timeout_sec") or 60) * 1000,
                     extra=extra,
                 )
@@ -149,6 +158,13 @@ def run_doctor(
             tcs = len(tr.get("toolCalls") or [])
             if not ans:
                 _add_check(checks, "FAIL", "live_smoke", "Empty answer extracted; check assistant_message_selector")
+            elif proto == "dom_only":
+                _add_check(
+                    checks,
+                    "PASS",
+                    "live_smoke",
+                    f"protocol=dom_only, chars={len(ans)}, tool_calls=0",
+                )
             elif tr.get("captureUnsupported"):
                 _add_check(checks, "FAIL", "live_smoke", f"Unsupported transport: {tr['captureUnsupported']}")
             elif tr.get("traceParseError"):

@@ -48,6 +48,7 @@ UNVERIFIED_REASON_LABELS: dict[str, str] = {
     "llm_judge_required": "Case requires llm_rubric assertion but runner is in rule-only mode",
     "runtime_error": "Execution/browser runtime error",
     "needs_human_review": "Borderline case escalated for human review",
+    "auth_session_expired": "Authenticated session expired or redirected to login wall",
 }
 
 VERDICT_LABELS: dict[str, str] = {

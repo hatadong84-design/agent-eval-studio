@@ -17,13 +17,22 @@ from typing import Any
 from agent_eval.core.sse_parser import iter_raw_sse_events
 from agent_eval.core.state_hooks import get_by_dot_path
 
-SUPPORTED_PROTOCOLS = ("openai_sse", "named_sse", "vercel_v4", "json_ndjson", "agent_eval_sse")
+SUPPORTED_PROTOCOLS = (
+    "openai_sse",
+    "named_sse",
+    "vercel_v4",
+    "json_ndjson",
+    "agent_eval_sse",
+    "custom_sse",
+    "dom_only",
+)
 
 
 @dataclass
 class ParsedStreamResult:
     protocol: str = "unknown"
     answer_chunks: list[str] = field(default_factory=list)
+    reasoning_chunks: list[str] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     retrieval_queries: list[dict[str, Any]] = field(default_factory=list)
     retrieval_contexts: list[dict[str, Any]] = field(default_factory=list)
@@ -35,6 +44,9 @@ class ParsedStreamResult:
 
     def answer_text(self) -> str:
         return "".join(self.answer_chunks).strip()
+
+    def reasoning_text(self) -> str:
+        return "".join(self.reasoning_chunks).strip()
 
     def to_trace_dict(self, *, endpoint: str = "") -> dict[str, Any]:
         evidence = "trace" if (self.raw_event_count > 0 and not self.trace_parse_error and not self.capture_unsupported) else "blackbox"
@@ -50,6 +62,9 @@ class ParsedStreamResult:
             "sseDeltaCount": self.sse_delta_count,
             "rawEventCount": self.raw_event_count,
         }
+        rs = self.reasoning_text()
+        if rs:
+            payload["reasoningSummary"] = rs
         if self.trace_parse_error:
             payload["traceParseError"] = self.trace_parse_error
         if self.capture_unsupported:
@@ -501,6 +516,75 @@ def _parse_json_ndjson(
     return res
 
 
+def _parse_custom_sse(
+    body: str,
+    turn: int,
+    event_mapping: dict[str, Any] | None = None,
+) -> ParsedStreamResult:
+    """Declaratively parse custom named SSE streams using `sse.event_mapping`."""
+    res = ParsedStreamResult(protocol="custom_sse")
+    mapping = event_mapping if isinstance(event_mapping, dict) else {}
+    event_field = str(mapping.get("event_field") or "").strip()
+    ans_events = {str(x).strip().lower() for x in (mapping.get("answer_events") or []) if str(x).strip()}
+    rsn_events = {str(x).strip().lower() for x in (mapping.get("reasoning_events") or []) if str(x).strip()}
+    tc_events = {str(x).strip().lower() for x in (mapping.get("tool_call_events") or []) if str(x).strip()}
+    delta_field = str(mapping.get("delta_field") or "delta").strip()
+    tool_name_field = str(mapping.get("tool_name_field") or "name").strip()
+    tool_args_field = str(mapping.get("tool_args_field") or "arguments").strip()
+    tool_id_field = str(mapping.get("tool_id_field") or "id").strip()
+    tool_status_field = str(mapping.get("tool_status_field") or "status").strip()
+    model_field = str(mapping.get("model_field") or "model").strip()
+
+    for ev in iter_raw_sse_events(body):
+        raw_ev_name = str(ev.get("event") or "").strip().lower()
+        data = ev.get("data")
+        if not isinstance(data, dict):
+            continue
+        if not res.model_id and model_field:
+            found_m, m_val = get_by_dot_path(data, model_field)
+            if found_m and m_val:
+                res.model_id = str(m_val)
+
+        ev_name = raw_ev_name
+        if event_field:
+            found_ev, ev_val = get_by_dot_path(data, event_field)
+            if found_ev and ev_val is not None:
+                ev_name = str(ev_val).strip().lower()
+        elif ev_name in ("", "message"):
+            for k in ("event", "type"):
+                if isinstance(data.get(k), str) and data[k].strip():
+                    ev_name = data[k].strip().lower()
+                    break
+
+        if ev_name in ans_events:
+            res.raw_event_count += 1
+            found_d, d_val = get_by_dot_path(data, delta_field)
+            if found_d and isinstance(d_val, str) and d_val:
+                res.answer_chunks.append(d_val)
+                res.sse_delta_count += 1
+        elif ev_name in rsn_events:
+            res.raw_event_count += 1
+            found_r, r_val = get_by_dot_path(data, delta_field)
+            if found_r and isinstance(r_val, str) and r_val:
+                res.reasoning_chunks.append(r_val)
+        elif ev_name in tc_events:
+            res.raw_event_count += 1
+            found_n, n_val = get_by_dot_path(data, tool_name_field)
+            found_a, a_val = get_by_dot_path(data, tool_args_field)
+            found_id, id_val = get_by_dot_path(data, tool_id_field)
+            found_st, st_val = get_by_dot_path(data, tool_status_field)
+            res.tool_calls.append(
+                {
+                    "turn": turn,
+                    "callId": str(id_val if found_id and id_val else f"tc_{len(res.tool_calls) + 1}"),
+                    "name": str(n_val if found_n and n_val else "tool"),
+                    "arguments": _finalize_tool_args(a_val if found_a and a_val is not None else {}),
+                    "status": str(st_val if found_st and st_val else "ok"),
+                }
+            )
+    return res
+
+
 def parse_response_stream(
     raw_body: str,
     *,
@@ -508,12 +592,17 @@ def parse_response_stream(
     protocol: str = "auto",
     turn: int = 1,
     response_mapping: dict[str, str] | None = None,
+    event_mapping: dict[str, Any] | None = None,
 ) -> ParsedStreamResult:
     """Detect (if `auto`) and parse HTTP chat stream into unified `ParsedStreamResult`."""
     body = str(raw_body or "")
     chosen = detect_protocol(content_type, body) if protocol in ("auto", "") else protocol
 
-    if chosen == "openai_sse":
+    if chosen == "dom_only":
+        return ParsedStreamResult(protocol="dom_only")
+    if chosen == "custom_sse":
+        res = _parse_custom_sse(body, turn, event_mapping=event_mapping)
+    elif chosen == "openai_sse":
         res = _parse_openai_sse(body, turn)
     elif chosen == "named_sse":
         res = _parse_named_sse(body, turn)

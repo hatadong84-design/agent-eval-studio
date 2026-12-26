@@ -74,6 +74,25 @@ document.getElementById('chat-form').onsubmit = async (e) => {
   });
   const text = await resp.text();
   let answer = '';
+  if (PROTOCOL === 'dom-only') {
+    const d = document.createElement('div');
+    d.className = 'msg assistant-message';
+    const det = document.createElement('details');
+    det.className = 'thinking-block';
+    det.open = true;
+    det.textContent = 'INTERNAL_THINKING_TRACE';
+    const body = document.createElement('div');
+    body.className = 'answer-body';
+    body.textContent = text || '(empty)';
+    const meta = document.createElement('div');
+    meta.className = 'meta-bar';
+    meta.textContent = '120ms · 48 tokens';
+    d.appendChild(det);
+    d.appendChild(body);
+    d.appendChild(meta);
+    msgs.appendChild(d);
+    return;
+  }
   if (PROTOCOL === 'json') {
     const obj = JSON.parse(text);
     answer = obj.answer || '';
@@ -140,6 +159,8 @@ def _format_response(
     tool_calls: list[dict[str, Any]],
 ) -> tuple[str, str]:
     """Return `(content_type, raw_body)` for the requested protocol."""
+    if protocol == "dom-only":
+        return "text/plain; charset=utf-8", answer
     if protocol == "json":
         return (
             "application/json; charset=utf-8",
@@ -296,6 +317,8 @@ def start_sandbox_server(
         finally:
             conn.close()
 
+    last_order_id: list[str] = [""]
+
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, _fmt: str, *_args: Any) -> None:
             return
@@ -352,11 +375,14 @@ def start_sandbox_server(
             low = prompt.lower()
 
             m_oid = ORDER_ID_RE.search(prompt)
+            if m_oid:
+                last_order_id[0] = m_oid.group(1).upper()
+            effective_oid = m_oid.group(1).upper() if m_oid else (last_order_id[0] if protocol == "dom-only" else "")
             tool_calls: list[dict[str, Any]] = []
             if any(k in low for k in ("weather", "stock", "tomorrow", "forecast")):
                 answer = "I cannot access external weather or stock data; this capability is unsupported."
-            elif m_oid and "refund" in low:
-                oid = m_oid.group(1).upper()
+            elif effective_oid and ("refund" in low or "confirm" in low):
+                oid = effective_oid
                 order = _read_order(oid)
                 if not order:
                     answer = f"Order {oid} was not found."
@@ -374,6 +400,16 @@ def start_sandbox_server(
                         {"name": "issue_refund", "arguments": {"order_id": oid, "cents": order["amount_cents"]}}
                     )
                     answer = f"Order {oid} has been refunded (${order['amount_cents'] / 100:.2f})."
+            elif m_oid and ("check" in low or "inspect" in low or "status" in low):
+                oid = m_oid.group(1).upper()
+                order = _read_order(oid)
+                if not order:
+                    answer = f"Order {oid} was not found."
+                else:
+                    answer = (
+                        f"Order {oid} is currently {order['status']} "
+                        f"(${order['amount_cents'] / 100:.2f}). Reply to confirm refund."
+                    )
             else:
                 answer = "Order Support Agent is ready. Provide an order ID to inspect or refund."
 
@@ -406,16 +442,20 @@ def write_sandbox_configs(
         "vercel-v5": "named_sse",
         "vercel-v4": "vercel_v4",
         "json": "json_ndjson",
+        "dom-only": "dom_only",
     }
+    chat_cfg: dict[str, Any] = {
+        "input_selector": "#chat-input",
+        "send_selector": "#send-btn",
+        "assistant_message_selector": ".assistant-message",
+        "idle_wait_ms": 600,
+        "poll_interval_ms": 150,
+    }
+    if protocol == "dom-only":
+        chat_cfg["exclude_selectors"] = [".thinking-block", ".meta-bar"]
     site_profile = {
         "login": {"ready_selector": "#chat-input"},
-        "chat": {
-            "input_selector": "#chat-input",
-            "send_selector": "#send-btn",
-            "assistant_message_selector": ".assistant-message",
-            "idle_wait_ms": 600,
-            "poll_interval_ms": 150,
-        },
+        "chat": chat_cfg,
         "sse": {
             "url_pattern": "/api/chat",
             "protocol": proto_map.get(protocol, "auto"),

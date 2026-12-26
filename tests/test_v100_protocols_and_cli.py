@@ -118,7 +118,7 @@ def test_inspect_outputs_ws_only_no_yaml_and_redaction(tmp_path: Path) -> None:
     assert fake_tok not in redacted
     assert "[REDACTED]" in redacted
 
-    # WS-only MUST NOT emit agent-eval.yaml or site-profile.yaml
+    # WS-only MUST emit dom_only config drafts with readback_match example (preserving audit captureUnsupported)
     ws_dir = tmp_path / "ws_case"
     report = build_inspect_outputs(
         out_dir=ws_dir,
@@ -127,11 +127,13 @@ def test_inspect_outputs_ws_only_no_yaml_and_redaction(tmp_path: Path) -> None:
         ws_urls=["ws://127.0.0.1:9000/socket"],
         selectors={"input_selector": "#chat"},
     )
-    assert report["status"] == "unsupported"
+    assert report["status"] == "partial"
+    assert report["detectedProtocol"] == "dom_only"
     assert report["captureUnsupported"] == "websocket_not_supported"
     assert (ws_dir / "inspect-report.json").is_file()
-    assert not (ws_dir / "agent-eval.yaml").exists()
-    assert not (ws_dir / "site-profile.yaml").exists()
+    assert (ws_dir / "agent-eval.yaml").is_file()
+    assert (ws_dir / "site-profile.yaml").is_file()
+    assert "dom_only" in (ws_dir / "site-profile.yaml").read_text(encoding="utf-8")
 
     # HTTP capture MUST emit report + raw fixture + YAML drafts with matching protocol
     http_dir = tmp_path / "http_case"
