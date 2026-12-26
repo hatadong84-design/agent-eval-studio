@@ -85,6 +85,24 @@ def test_scaffold_init_templates_and_no_overwrite(tmp_path: Path, tpl: str) -> N
     assert (d / f"{out1['written'][0]}.bak").read_text(encoding="utf-8") == "# keep me\n"
 
 
+def test_http_init_template_paths_loaded_by_adapter(tmp_path: Path) -> None:
+    from agent_eval.adapters.http_agent import HttpAgentAdapter
+    from agent_eval.core.config import load_config
+
+    scaffold_project(template="http", out_dir=tmp_path)
+    cfg, _ = load_config(tmp_path / "agent-eval.yaml")
+    target = cfg["target"]
+    adapter = HttpAgentAdapter(
+        AdapterConfig(
+            site_key="http_agent",
+            base_url=target["base_url"],
+            extra={"http": target["http"]},
+        )
+    )
+    assert adapter.answer_path == "reply"
+    assert adapter.tool_calls_path == "tool_calls"
+
+
 def test_cli_version_help_lab_and_deprecated_aliases(tmp_path: Path) -> None:
     p_ver = subprocess.run(
         [sys.executable, "-m", "agent_eval.cli", "--version"],

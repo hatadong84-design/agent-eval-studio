@@ -79,9 +79,8 @@ target:
       Authorization: "Bearer ${LLM_API_KEY}"
     body_template:
       message: "{prompt}"
-    response_mapping:
-      answer_path: "reply"
-      tool_calls_path: "tool_calls"
+    answer_path: "reply"
+    tool_calls_path: "tool_calls"
 dataset: "./cases.jsonl"
 judge:
   mode: auto
