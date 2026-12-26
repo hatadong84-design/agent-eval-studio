@@ -481,6 +481,48 @@ def test_generic_web_auth_wall_detected_as_unverified_session_expired(tmp_path: 
 
 
 def test_quick_eval_dom_only_allows_llm_rubric_but_keeps_trace_assertions_unverified(tmp_path: Path) -> None:
+    from agent_eval.core.judge import evaluate_run_rule
+
+    real_adapter = GenericWebAdapter(
+        AdapterConfig(
+            site_key="generic_web",
+            base_url="http://127.0.0.1:3000",
+            extra={"profile": {"sse": {"protocol": "dom_only"}}},
+        )
+    )
+    real_dom_trace = real_adapter._finalize_captured_trace()
+    assert "captureUnsupported" not in real_dom_trace
+    assert real_dom_trace["protocol"] == "dom_only"
+
+    # Direct judge assertions against REAL dom_only trace (no fabricated captureUnsupported)
+    for kind, spec in (
+        ("tool_called", {"type": "tool_called", "name": "issue_refund"}),
+        ("tool_not_called", {"type": "tool_not_called", "name": "issue_refund"}),
+        ("min_tool_calls", {"type": "min_tool_calls", "value": 1}),
+    ):
+        v = evaluate_run_rule(
+            question="Refund ORD-100",
+            answer="Order ORD-100 has been refunded.",
+            status="completed",
+            error="",
+            trace=real_dom_trace,
+            assertions=[spec],
+        )
+        assert v["auto_verdict"] == "unverified", f"{kind} leaked {v}"
+        assert v["unverified_reason"] == "capture_unsupported", f"{kind} got {v}"
+
+    # readback_match MUST still evaluate normally in dom_only mode
+    rb_ok = evaluate_run_rule(
+        question="Refund ORD-100",
+        answer="Order ORD-100 has been refunded.",
+        status="completed",
+        error="",
+        trace=real_dom_trace,
+        fact_check={"status": "match"},
+        assertions=[{"type": "readback_match"}],
+    )
+    assert rb_ok["auto_verdict"] == "pass"
+
     class _JudgeHandler(BaseHTTPRequestHandler):
         def log_message(self, _fmt, *_args):
             return
@@ -525,6 +567,14 @@ def test_quick_eval_dom_only_allows_llm_rubric_but_keeps_trace_assertions_unveri
                     "assertions": [{"type": "tool_called", "name": "issue_refund"}],
                 }
             )
+            + "\n"
+            + json.dumps(
+                {
+                    "seq": 3,
+                    "content": "Do not refund ORD-200",
+                    "assertions": [{"type": "tool_not_called", "name": "issue_refund"}],
+                }
+            )
             + "\n",
             encoding="utf-8",
         )
@@ -533,7 +583,7 @@ def test_quick_eval_dom_only_allows_llm_rubric_but_keeps_trace_assertions_unveri
             "def ask(prompt: str):\n"
             "    return {\n"
             "        'answer': 'Refunds are available within 30 days.',\n"
-            "        'trace': {'evidence': 'blackbox', 'protocol': 'dom_only', 'captureUnsupported': 'websocket_not_supported', 'toolCalls': []},\n"
+            f"        'trace': {real_dom_trace!r},\n"
             "    }\n",
             encoding="utf-8",
         )
@@ -563,9 +613,149 @@ def test_quick_eval_dom_only_allows_llm_rubric_but_keeps_trace_assertions_unveri
         assert by_seq[1]["rule"] == "LLM"
         assert by_seq[2]["verdict"] == "unverified"
         assert by_seq[2]["unverifiedReason"] == "capture_unsupported"
+        assert by_seq[3]["verdict"] == "unverified"
+        assert by_seq[3]["unverifiedReason"] == "capture_unsupported"
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.skipif(not HAS_PLAYWRIGHT, reason="Playwright not installed")
+def test_exclude_selectors_tolerates_invalid_selector() -> None:
+    from playwright.sync_api import sync_playwright
+
+    adapter = GenericWebAdapter(
+        AdapterConfig(
+            site_key="generic_web",
+            base_url="http://127.0.0.1:3000",
+            extra={
+                "profile": {
+                    "chat": {
+                        "assistant_message_selector": ".assistant-message",
+                        "exclude_selectors": [":::invalid-css", ".thinking-block"],
+                    }
+                }
+            },
+        )
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(
+                '<div class="assistant-message">'
+                '<div class="thinking-block">SECRET_THOUGHT</div>'
+                '<div class="body">Clean answer</div>'
+                '</div>'
+            )
+            cleaned = adapter.extract_answer(page)
+            assert cleaned == "Clean answer"
+            assert "SECRET_THOUGHT" not in cleaned
+        finally:
+            browser.close()
+
+
+def test_quick_eval_auth_session_expired_on_login_and_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_eval.adapters.generic_web import AuthSessionExpiredError
+
+    if not HAS_PLAYWRIGHT:
+        pytest.skip("Playwright not installed")
+
+    ds = tmp_path / "auth_cases.jsonl"
+    ds.write_text('{"seq":1,"content":"hello"}\n', encoding="utf-8")
+
+    # 1. Expired during login()
+    class _LoginExpiredHandler(BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return
+
+        def do_GET(self):  # noqa: N802
+            html = b"<html><body><div class='login-wall'>Please login</div></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _LoginExpiredHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        profile_login = tmp_path / "login_expired.yaml"
+        profile_login.write_text(
+            yaml.safe_dump(
+                {
+                    "login": {"auth_wall_selector": ".login-wall", "ready_selector": "#chat-input"},
+                    "chat": {"input_selector": "#chat-input", "assistant_message_selector": ".msg"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        sum_login = run_quick_eval(
+            dataset_path=ds,
+            adapter_key="generic_web",
+            base_url=f"http://127.0.0.1:{port}",
+            preset=str(profile_login),
+            headless=True,
+            timeout_sec=10,
+            judge_mode="rule",
+        )
+        assert sum_login["unverified"] == 1
+        assert sum_login["results"][0]["unverifiedReason"] == "auth_session_expired"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 2. Expired mid-turn inside _exec_turns()
+    orig_send = GenericWebAdapter.send_prompt
+
+    def _expire_on_send(self: GenericWebAdapter, page: Any, prompt: str) -> None:
+        raise AuthSessionExpiredError("auth_session_expired: redirected mid-turn")
+
+    class _ReadyHandler(BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return
+
+        def do_GET(self):  # noqa: N802
+            html = b"<html><body><textarea id='chat-input'></textarea></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+
+    srv2 = ThreadingHTTPServer(("127.0.0.1", 0), _ReadyHandler)
+    port2 = srv2.server_address[1]
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    try:
+        profile_turn = tmp_path / "turn_expired.yaml"
+        profile_turn.write_text(
+            yaml.safe_dump(
+                {
+                    "login": {"ready_selector": "#chat-input"},
+                    "chat": {"input_selector": "#chat-input", "assistant_message_selector": ".msg"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(GenericWebAdapter, "send_prompt", _expire_on_send)
+        try:
+            sum_turn = run_quick_eval(
+                dataset_path=ds,
+                adapter_key="generic_web",
+                base_url=f"http://127.0.0.1:{port2}",
+                preset=str(profile_turn),
+                headless=True,
+                timeout_sec=10,
+                judge_mode="rule",
+            )
+        finally:
+            monkeypatch.setattr(GenericWebAdapter, "send_prompt", orig_send)
+        assert sum_turn["unverified"] == 1
+        assert sum_turn["results"][0]["unverifiedReason"] == "auth_session_expired"
+    finally:
+        srv2.shutdown()
+        srv2.server_close()
 
 
 # ---------------------------------------------------------------------------

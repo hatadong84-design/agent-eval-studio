@@ -233,6 +233,14 @@ def _validate_json_schema_subset(value: Any, schema: dict[str, Any], path: str =
 def _check_trace_evidence_guard(trace: dict[str, Any], kind: str, label: str) -> dict[str, str] | None:
     if kind not in _TRACE_ASSERTION_TYPES:
         return None
+    if str(trace.get("protocol") or "").strip().lower() == "dom_only":
+        return _verdict(
+            "unverified",
+            "trace",
+            "R03",
+            f"Unverified ({label}): dom_only mode does not capture wire trace; cannot verify trajectory assertions",
+            unverified_reason="capture_unsupported",
+        )
     if trace.get("captureUnsupported"):
         return _verdict(
             "unverified",

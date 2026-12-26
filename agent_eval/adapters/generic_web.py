@@ -492,7 +492,11 @@ class GenericWebAdapter(SiteAdapter):
                         """(el, sels) => {
                             const clone = el.cloneNode(true);
                             for (const sel of sels) {
-                                clone.querySelectorAll(sel).forEach(n => n.remove());
+                                try {
+                                    clone.querySelectorAll(sel).forEach(n => n.remove());
+                                } catch (_) {
+                                    // Skip invalid CSS selector without disabling remaining exclusions
+                                }
                             }
                             return (clone.innerText || clone.textContent || '').trim();
                         }""",
