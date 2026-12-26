@@ -887,7 +887,7 @@ def run_quick_eval(
         default_url = (
             "http://127.0.0.1:3000"
             if adapter_key in ("generic_web", "default")
-            else ("" if adapter_key == "python_callable" else "https://api.openai.com/v1")
+            else ""
         )
         adapter = create_adapter(
             AdapterConfig(

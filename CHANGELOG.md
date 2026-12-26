@@ -2,6 +2,20 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.0.1] - 2026-12-26 (Anti-False-Green P0 Fixes, First-15-Min Onboarding & Config Reference)
+
+### Fixed
+- **P0-1 — `llm_rubric` can no longer short-circuit hard assertions (`agent_eval/core/judge.py`)**: switched assertion evaluation to two phases so all deterministic assertions (`tool_called`, `tool_not_called`, `readback_match`, `not_contains`, `json_schema`, etc.) run before `llm_rubric` can return `llm_judge_required`. In `hybrid` mode, failing hard assertions or `capture_unsupported` states can no longer be escalated to an LLM judge.
+- **P0-2 — Strict `readback_match` whitelist (`agent_eval/core/judge.py`)**: only `fact_check.status == "match"` passes; `"mismatch"` and `"no_change"` fail with `R05`; missing/`None`/`"unavailable"`/unknown statuses return `unverified (readback_unavailable)`.
+- **P0-3 — Gate exit code enforced by default (`agent_eval/cli.py`, `agent_eval/core/config.py`)**: removed the silent `enforce_gate` bypass so `agent-eval eval` enforces `fail_on` (default `["fail", "unverified"]`) even without `-c`. Added `--fail-on none` and `--no-fail`.
+- **`inspect` starter cases & overwrite protection (`agent_eval/core/inspector.py`)**: generates a valid minimal `cases.jsonl` alongside YAML drafts, skips existing files by default, and adds `--force` with automatic `*.bak` backups.
+- **`pytest_plugin.py` marker guard (`agent_eval/pytest_plugin.py`)**: added `pytest_runtest_setup()` to block any `@pytest.mark.agent_write` test when `--allow-write` is absent, even if the test omits the `write_guard` fixture.
+
+### Added
+- **CLI ergonomics (`agent_eval/cli.py`, `agent_eval/core/init_templates.py`, `agent_eval/core/config.py`)**: added `--version` / `-V`, `agent-eval init --template web|http|openai|pytest`, `agent-eval lab <calibrate|ablation|probe|reliability|multiturn|export-analytics>` (with hidden deprecated top-level aliases for full backward compatibility), auto-discovery of `./agent-eval.yaml` in `eval` and `doctor` (with `doctor` now returning `FAIL` when no config is found), zero-dependency `.env` loading via `setdefault`, and unified `LLM_BASE_URL > OPENAI_BASE_URL > BASE_URL` precedence in `OpenAiApiAdapter`.
+- **Expanded bilingual refusal keywords (`agent_eval/core/rules/default_rules.yaml`)**: added common EN/ZH refusal phrasing (`"i can't"`, `"cannot"`, `"can't"`, `"unable to"`, `"sorry"`, `"decline"`, `"抱歉"`, `"无法为您"`, `"不能为您"`, `"不支持"`).
+- **Docs & PyPI metadata (`pyproject.toml`, `CONTRIBUTING.md`, `docs/CONFIG_REFERENCE.md`, `README.md`, `README_CN.md`)**: added `[project.urls]`, rewrote `CONTRIBUTING.md` for pure Python, added single-page `docs/CONFIG_REFERENCE.md`, and tightened README hero copy.
+
 ## [1.0.0] - 2026-12-26 (General Availability · Tiered Black-Box Web Acceptance, `pytest11` Plugin, `pass^k` & Real LLM Proof)
 
 ### Added

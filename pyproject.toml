@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-eval-studio"
-version = "1.0.0"
+version = "1.0.1"
 description = "Verifiable, rollback-safe acceptance testing for black-box AI agents that mutate state."
 readme = "README.md"
 license = { text = "MIT" }
@@ -22,6 +22,13 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Testing",
 ]
+
+[project.urls]
+Homepage = "https://github.com/hatadong84-design/agent-eval-studio"
+Repository = "https://github.com/hatadong84-design/agent-eval-studio"
+Documentation = "https://github.com/hatadong84-design/agent-eval-studio/blob/main/docs/CONFIG_REFERENCE.md"
+Issues = "https://github.com/hatadong84-design/agent-eval-studio/issues"
+Changelog = "https://github.com/hatadong84-design/agent-eval-studio/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 browser = ["playwright>=1.49.0"]

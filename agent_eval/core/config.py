@@ -24,6 +24,41 @@ class ConfigError(ValueError):
     """Raised when `agent-eval.yaml` or CLI configuration violates the v1.0 contract."""
 
 
+def load_dotenv_if_present(
+    dotenv_path: str | Path | None = None,
+    *,
+    env: dict[str, str] | None = None,
+) -> Path | None:
+    """Zero-dependency `.env` loader using `setdefault` so explicit env vars always win."""
+    path = Path(dotenv_path) if dotenv_path is not None else (Path.cwd() / ".env")
+    if not path.is_file():
+        return None
+    target_env = env if env is not None else os.environ
+    for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not key or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        target_env.setdefault(key, val)
+    return path
+
+
+def discover_default_config(cwd: Path | None = None) -> Path | None:
+    """Auto-discover `./agent-eval.yaml` in the working directory."""
+    candidate = (cwd or Path.cwd()) / "agent-eval.yaml"
+    return candidate.resolve() if candidate.is_file() else None
+
+
 def expand_env_vars(value: Any, *, env: dict[str, str] | None = None, strict: bool = False) -> Any:
     """Recursively expand `${VAR}` placeholders in strings, lists, and dicts."""
     environ = env if env is not None else os.environ
@@ -52,14 +87,16 @@ def parse_fail_on(raw: str | list[str] | None) -> list[str]:
     if raw is None:
         return ["fail", "unverified"]
     items = raw.split(",") if isinstance(raw, str) else list(raw)
+    tokens = [str(item or "").strip().lower() for item in items if str(item or "").strip()]
+    if tokens == ["none"]:
+        return []
     out: list[str] = []
-    for item in items:
-        token = str(item or "").strip().lower()
-        if not token:
-            continue
+    for token in tokens:
+        if token == "none":
+            raise ConfigError("'none' cannot be combined with other --fail-on verdicts")
         if token not in VALID_VERDICTS:
             raise ConfigError(
-                f"Invalid --fail-on value {token!r}. Allowed: {', '.join(sorted(VALID_VERDICTS))}"
+                f"Invalid --fail-on value {token!r}. Allowed: {', '.join(sorted(VALID_VERDICTS))}, none"
             )
         if token not in out:
             out.append(token)

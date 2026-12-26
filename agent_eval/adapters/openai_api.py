@@ -14,7 +14,8 @@ from agent_eval.adapters.base import AdapterConfig, SiteAdapter
 class OpenAiApiAdapter(SiteAdapter):
     """Calls any OpenAI-compatible `/chat/completions` endpoint with SSE streaming support.
 
-    Configure via `config.base_url` (e.g. `https://api.openai.com/v1`),
+    Configure via `config.base_url` (precedence: explicit `config.base_url` >
+    `LLM_BASE_URL` > `OPENAI_BASE_URL` > `BASE_URL` > `https://api.openai.com/v1`),
     `config.extra["model"]` (or env `LLM_MODEL`), and `config.extra["api_key"]`
     (or env `LLM_API_KEY`).
     """
@@ -24,6 +25,13 @@ class OpenAiApiAdapter(SiteAdapter):
 
     def __init__(self, config: AdapterConfig) -> None:
         super().__init__(config)
+        self.base_url = (
+            str(config.base_url or "").strip()
+            or os.environ.get("LLM_BASE_URL", "").strip()
+            or os.environ.get("OPENAI_BASE_URL", "").strip()
+            or os.environ.get("BASE_URL", "").strip()
+            or "https://api.openai.com/v1"
+        )
         self.model = str(
             config.extra.get("model") or os.environ.get("LLM_MODEL") or "gpt-4o-mini"
         ).strip()
@@ -177,7 +185,7 @@ class OpenAiApiAdapter(SiteAdapter):
         history: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Send a streaming POST request to `{base_url}/chat/completions`."""
-        endpoint = self.config.base_url.rstrip("/")
+        endpoint = self.base_url.rstrip("/")
         if not endpoint.endswith("/chat/completions"):
             endpoint = f"{endpoint}/chat/completions"
 

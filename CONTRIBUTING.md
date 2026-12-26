@@ -1,45 +1,52 @@
 # Contributing to Agent Eval Studio
 
-Thank you for your interest in contributing! Whether you are adding a new `SiteAdapter`, improving declarative assertions, fixing bugs, or enhancing documentation, every contribution is welcome.
+Thank you for your interest in contributing! Whether you are adding a new adapter, improving declarative assertions, fixing bugs, or sharpening docs, every contribution is welcome.
 
 ## Development Setup
 
-1. Install **Python >= 3.11**.
-   - **Zero-DB Runner CLI (`runner eval` / `calibrate` / `reliability` / `multiturn` / `probe`) & Python unit tests require NO PostgreSQL or Docker.**
-   - Install **PostgreSQL >= 15** (or run `docker compose up postgres`) only when developing the full-stack Web Control Plane (`npm run dev`).
-2. Copy environment variables:
+Agent Eval Studio is a **pure Python** package (`PyYAML` is the only core runtime dependency; no Node.js, PostgreSQL, or Docker is required).
+
+1. Install **Python >= 3.11** and create a virtual environment:
    ```bash
-   cp .env.example .env
+   python -m venv .venv
+   # Windows PowerShell: .venv\Scripts\Activate.ps1
+   # macOS / Linux: source .venv/bin/activate
    ```
-3. Install dependencies:
+2. Install editable package with dev tools:
    ```bash
-   npm ci
    pip install -e ".[dev]"
+   ```
+3. Optional extras (only needed for browser E2E or Parquet analytics):
+   ```bash
+   pip install -e ".[browser,analytics]"
    python -m playwright install chromium
    ```
-4. Initialize schema and seed the 8 built-in Demo cases (idempotent):
+4. Optional environment variables (for live LLM / Hybrid judge runs):
    ```bash
-   node scripts/seed-demo.mjs --with-init
-   ```
-5. Start development servers:
-   ```bash
-   npm run dev
+   cp .env.example .env
    ```
 
 ## Quality Gates
 
-Before opening a Pull Request, please make sure all checks pass locally:
+Before opening a Pull Request, please verify all checks pass locally:
 
 ```bash
-npm run check:hygiene
-npm run type:check
-npm test
-python -m pytest tests -q
+python -m ruff check agent_eval tests scripts
+python scripts/check_hygiene.py --no-local-blocklist
+python scripts/verify_claims.py
+python -m pytest tests -v
+```
+
+To sanity-check packaging before a release:
+
+```bash
+python -m build
 ```
 
 ## Guidelines
 
-- **Keep changes minimal and focused**: avoid unrelated refactoring in the same PR.
-- **No secrets or internal URLs**: never commit `.env`, API keys, private collaboration links, or internal domain names.
-- **TDD for bug fixes & new features**: include a failing test before the fix when modifying core logic (`agent_eval/core/` or `agent_eval/adapters/`).
-- **Adapter contributions**: extend `SiteAdapter` in `agent_eval/adapters/base.py` or provide a YAML selector profile under `agent_eval/adapters/presets/`.
+- **TDD for bug fixes and features**: write a failing reproduction test first, confirm it fails for the right reason, then apply the minimal fix and re-run the full suite.
+- **Keep changes minimal and surgical**: avoid unrelated refactoring in the same PR.
+- **Zero new core runtime dependencies**: keep `dependencies` limited to `pyyaml`; optional features belong in extras or lazy imports.
+- **No secrets or private URLs**: never commit `.env`, API keys, `.agent-eval/storage_state.json`, or internal company domains/paths.
+- **Config documentation**: when changing `agent-eval.yaml`, `site-profile.yaml`, or assertion fields, update [`docs/CONFIG_REFERENCE.md`](./docs/CONFIG_REFERENCE.md) in the same PR.

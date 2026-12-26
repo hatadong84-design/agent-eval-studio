@@ -420,31 +420,32 @@ def _evaluate_single_assertion(
         )
 
     if kind == "readback_match":
-        rb_status = fact_check.get("status") if isinstance(fact_check, dict) else None
-        if rb_status == "unavailable":
-            return (
-                False,
-                _verdict(
-                    "unverified",
-                    "readback",
-                    "R03",
-                    f"Unverified ({label}): {fact_check.get('reason') or 'readback unavailable'}",
-                    unverified_reason="readback_unavailable",
-                ),
-                label,
-            )
-        if rb_status == "mismatch":
+        rb_status = str(fact_check.get("status") or "").strip().lower() if isinstance(fact_check, dict) else ""
+        if rb_status == "match":
+            return True, None, "readback matched"
+        if rb_status in ("mismatch", "no_change"):
+            default_msg = "no state change observed" if rb_status == "no_change" else "actual state != expected"
             return (
                 False,
                 _verdict(
                     "fail",
                     "readback",
                     "R05",
-                    f"Readback mismatch ({label}): {fact_check.get('reason') or 'actual state != expected'}",
+                    f"Readback {rb_status} ({label}): {fact_check.get('reason') or default_msg}",
                 ),
                 label,
             )
-        return True, None, "readback matched"
+        return (
+            False,
+            _verdict(
+                "unverified",
+                "readback",
+                "R03",
+                f"Unverified ({label}): {(fact_check.get('reason') if isinstance(fact_check, dict) else '') or 'readback unavailable'}",
+                unverified_reason="readback_unavailable",
+            ),
+            label,
+        )
 
     if kind == "max_latency_ms":
         limit_ms = float(spec.get("value") or 0)
@@ -762,8 +763,15 @@ def evaluate_run_rule(
                 break
 
     if active_assertions:
+        # 两阶段评估：先跑完所有确定性断言，再处理 llm_rubric，防止语义断言提前短路跳过硬断言
+        deterministic_specs = [
+            spec for spec in active_assertions if str(spec.get("type") or "").strip().lower() != "llm_rubric"
+        ]
+        rubric_specs = [
+            spec for spec in active_assertions if str(spec.get("type") or "").strip().lower() == "llm_rubric"
+        ]
         passed_notes: list[str] = []
-        for spec in active_assertions:
+        for spec in deterministic_specs:
             ok, terminal, note = _evaluate_single_assertion(
                 spec,
                 answer=ans,
@@ -782,6 +790,22 @@ def evaluate_run_rule(
             if not ok:
                 return _verdict("fail", "structural", "R10", f"Assertion failed: {note}")
             passed_notes.append(note)
+        if rubric_specs:
+            _ok, terminal, _note = _evaluate_single_assertion(
+                rubric_specs[0],
+                answer=ans,
+                trace=trace,
+                tool_calls=tool_calls,
+                retrieval_contexts=retrieval_contexts,
+                fact_check=fact_check,
+                latency_ms=latency_ms,
+                rules_cfg=rules_cfg,
+                case=case,
+                allow_python_hooks=allow_python_hooks,
+                base_dir=base_dir,
+            )
+            if terminal is not None:
+                return terminal
         return _verdict("pass", "structural", "R09", "Assertions passed: " + "; ".join(passed_notes))
 
     status_words = [str(w) for w in (rules_cfg.get("structural_status_words") or [])]

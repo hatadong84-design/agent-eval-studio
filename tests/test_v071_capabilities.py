@@ -479,6 +479,7 @@ def test_runner_eval_out_otel_preserves_nonzero_latency(tmp_path: Path) -> None:
             str(REPO_ROOT / "datasets" / "agent-eval-calibration-36.jsonl"),
             "--adapter",
             "mock",
+            "--no-fail",
             "--out-json",
             str(out_json),
             "--out-otel",

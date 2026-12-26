@@ -4,17 +4,21 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.0.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.0.1-green.svg)](./CHANGELOG.md)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [架构与权衡](./ARCHITECTURE.md) · [基准校准与消融](./docs/BENCHMARK.md) · [真实 LLM 实证](./examples/real-tool-agent-pytest/README.md) · [更新日志](./CHANGELOG.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [配置速查手册](./docs/CONFIG_REFERENCE.md) · [架构与权衡](./ARCHITECTURE.md) · [基准校准与消融](./docs/BENCHMARK.md) · [真实 LLM 实证](./examples/real-tool-agent-pytest/README.md) · [更新日志](./CHANGELOG.md)
 
 ![Agent Eval Studio 离线验收报告](./docs/assets/eval-report.png)
 
-**Agent Eval Studio** 是一个面向**有状态写操作 AI 智能体（Stateful AI Agents）**的独立验收与写安全回归门禁框架（纯 Python 核心，仅依赖 `PyYAML`）。它诞生于真实的企业外包交付痛点——验收无源码、无 API 接口的纯网页智能体，防止出现“嘴上说已退款、后台根本没改”的**动作执行幻觉（假绿）**。
+**抓出“嘴上说已退款、后台没改库”的 AI 假绿，并在每次测完后自动把数据回滚复原。**
 
-框架采用**「前门多通道触发 × 后门环境状态核验（Back Door Verification）」**架构：无论前门是零抓包纯网页（`generic_web`，支持 `dom_only` / `custom_sse` / 标准 HTTP 流被动重建）、自定义接口（`http_agent`）、OpenAI 兼容接口（`openai_api`）还是本地开发代码（`python_callable` + 原生 `pytest11` 插件），全部复用同一套后门 `StateHooks` 环境终态神谕、`WriteGuard` 补偿回滚与二次确认（`restoreStatus: confirmed`）、四态反假绿裁决（`pass | fail | unsupported | unverified`）以及可安全连跑的 **`pass^k` 连续可靠度门禁**，并产出零外链单文件离线 HTML 验收报告。
+纯 Python 核心（仅依赖 `PyYAML`）。不管被测对象是无源码的外包纯网页、REST / OpenAI 接口，还是本地 `pytest` 用例：前门发指令、后门查真库确认结果、自动回滚并二次核验（`restoreStatus: confirmed`），最后给出严格不放水的**四态结论**（`pass | fail | unsupported | unverified`）与零外链单文件 HTML 报告。
+
+> 10 秒初始化：`agent-eval init --template web|http|openai|pytest`，字段速查见 [配置速查手册](./docs/CONFIG_REFERENCE.md)。
 
 ## 一份验收契约 × 三档渐进观测证据
+
+通过将**前门触发驱动**（`generic_web` / `http_agent` / `openai_api` / `python_callable` / `pytest11`）与**后门环境状态核验（`StateHooks`）**彻底解耦，所有写操作用例均默认开启 `--allow-write` 安全锁、写前快照、回读 diff 校验、二次确认回滚与可安全连跑的 `pass^k` 门禁。
 
 | 档位 | 模式 | 适用场景 | 可验证什么 |
 | :---: | :--- | :--- | :--- |

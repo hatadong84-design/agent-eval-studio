@@ -4,19 +4,23 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.0.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.0.1-green.svg)](./CHANGELOG.md)
 
-[English](./README.md) · [简体中文](./README_CN.md) · [Architecture](./ARCHITECTURE.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Real LLM Proof](./examples/real-tool-agent-pytest/README.md) · [Changelog](./CHANGELOG.md)
+[English](./README.md) · [简体中文](./README_CN.md) · [Config Reference](./docs/CONFIG_REFERENCE.md) · [Architecture](./ARCHITECTURE.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Real LLM Proof](./examples/real-tool-agent-pytest/README.md) · [Changelog](./CHANGELOG.md)
 
 ![Agent Eval Studio Offline Acceptance Report](./docs/assets/eval-report.png)
 
-**Agent Eval Studio** is a rollback-safe, **out-of-band state-verified acceptance and regression gate** for stateful AI agents (pure Python core, `PyYAML`-only). Built to catch **action execution hallucinations** ("verbal false greens") across split trust boundaries—from opaque, API-less vendor Web UIs to developer `pytest` pipelines—it decouples **Front-Door SUT Drivers** (`generic_web` with tiered `dom_only`, `custom_sse`, & standard HTTP wire-stream modes; `http_agent`; `openai_api`; `python_callable`; and a native `pytest11` plugin) from **Back-Door Environment-State Oracles** (`StateHooks` over `http` / `command` / `python`).
+**Catch AI agents that claim "refunded" without actually updating your database—and roll back every test write automatically.**
 
-Every mutating test enforces explicit `--allow-write` opt-in, pre-write snapshots, polled readback diffs, compensating restore with secondary verification (`restoreStatus: confirmed`), fail-closed **4-state verdicts** (`pass | fail | unsupported | unverified`), and repeatable **`pass^k` consistency gates** (only safe on mutating actions because `WriteGuard` restores state between runs), producing zero-CDN offline HTML reports.
+Pure Python core (`PyYAML` only). Works with opaque vendor Web UIs, REST/OpenAI APIs, or local `pytest` suites: run the prompt through the front door, read the real database/API state through the back door, confirm automatic rollback (`restoreStatus: confirmed`), and get a fail-closed **4-state verdict** (`pass | fail | unsupported | unverified`) in a single zero-CDN HTML report.
+
+> New here? Run `agent-eval init --template web|http|openai|pytest` or browse the [Config Reference](./docs/CONFIG_REFERENCE.md).
 
 ---
 
 ## Unified Mental Model: Front-Door Drivers × Back-Door State Oracle
+
+By separating **Front-Door SUT Drivers** (`generic_web` / `http_agent` / `openai_api` / `python_callable` / `pytest11`) from **Back-Door Environment-State Oracles** (`StateHooks` over `http` / `command` / `python`), every mutating test enforces explicit `--allow-write` opt-in, pre-write snapshots, polled readback diffs, verified restore (`restoreStatus: confirmed`), and repeatable `pass^k` consistency gates.
 
 | Tier | Mode | When to Use | What It Verifies |
 | :---: | :--- | :--- | :--- |

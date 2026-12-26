@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified v1.0 CLI entrypoint for Agent Eval Studio (`agent-eval`).
+"""Unified CLI entrypoint for Agent Eval Studio (`agent-eval`).
 
 Exit codes:
   0  Success (all gates satisfied; low sample size warns without failing)
@@ -15,10 +15,18 @@ import json
 import sys
 from pathlib import Path
 
-from agent_eval.core.config import ConfigError, load_config, parse_fail_on
+from agent_eval import __version__
+from agent_eval.core.config import (
+    ConfigError,
+    discover_default_config,
+    load_config,
+    load_dotenv_if_present,
+    parse_fail_on,
+)
 from agent_eval.core.diff_report import render_diff_markdown, run_diff_files
 from agent_eval.core.doctor import run_doctor
 from agent_eval.core.hook_loader import PythonHookDisallowedError
+from agent_eval.core.init_templates import VALID_INIT_TEMPLATES, scaffold_project
 from agent_eval.core.messages import EXIT_CONFIG_OR_SAFETY_ERROR, EXIT_GATE_FAILED, EXIT_OK
 from agent_eval.core.quick_eval import PlaywrightMissingError, run_quick_eval
 from agent_eval.core.write_guard import WritePermissionError
@@ -57,16 +65,46 @@ def main() -> int:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
 
+    # 零依赖加载当前目录 .env（仅 setdefault，绝不覆盖显式环境变量）
+    load_dotenv_if_present()
+
     parser = argparse.ArgumentParser(
         prog="agent-eval",
         allow_abbrev=False,
         description="Verifiable, rollback-safe acceptance testing for stateful AI agents.",
     )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"agent-eval {__version__}",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    # --- init ---
+    p_init = sub.add_parser("init", help="Scaffold minimal starter config, cases, or pytest template")
+    p_init.add_argument("--template", default="web", choices=list(VALID_INIT_TEMPLATES), help="Template type (default: web)")
+    p_init.add_argument("--out-dir", default=".", help="Output directory (default: current directory)")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing files after creating *.bak backups")
+
+    # --- inspect ---
+    p_ins = sub.add_parser("inspect", help="Interactive browser probe: capture protocol, raw fixture & YAML draft")
+    p_ins.add_argument("url", help="Target Web Agent URL")
+    p_ins.add_argument("--out-dir", default=".", help="Output directory for inspect-report.json and YAML drafts")
+    p_ins.add_argument("--no-storage-state", action="store_true")
+    p_ins.add_argument("--force", action="store_true", help="Overwrite existing draft files after creating *.bak backups")
+
+    # --- doctor ---
+    p_doc = sub.add_parser("doctor", help="Read-only config, env, state_hooks & optional --live smoke check")
+    p_doc.add_argument("-c", "--config", dest="config", default="", help="Path to agent-eval.yaml (auto-discovers ./agent-eval.yaml)")
+    p_doc.add_argument("--live", action="store_true", help="Send doctor.smoke_prompt (default 'ping') to verify selector & protocol")
+    p_doc.add_argument("--sample-target", default="", help="Target ID for read-only state_hooks.read() probe")
+    p_doc.add_argument("--allow-python-hooks", action="store_true")
+    p_doc.add_argument("--json", action="store_true")
 
     # --- eval ---
     p_eval = sub.add_parser("eval", help="Evaluate an agent dataset with WriteGuard & 4-state anti-false-green gates")
-    p_eval.add_argument("-c", "--config", dest="config", default="", help="Path to agent-eval.yaml")
+    p_eval.add_argument("-c", "--config", dest="config", default="", help="Path to agent-eval.yaml (auto-discovers ./agent-eval.yaml)")
     p_eval.add_argument("--dataset", default="", help="JSONL/YAML path or builtin:demo | builtin:web-smoke | builtin:order-sandbox")
     p_eval.add_argument("--adapter", default="", help="mock | openai_api | generic_web | python_callable | http_agent")
     p_eval.add_argument("--target", default="", help="Callable target for python_callable (module:func or file.py:func)")
@@ -86,25 +124,20 @@ def main() -> int:
     p_eval.add_argument("--out-otel", default="", help="Export experimental OTLP-compatible GenAI JSON trace")
     p_eval.add_argument("--json", action="store_true", help="Print raw JSON summary")
     p_eval.add_argument("--open", dest="open_browser", action="store_true", help="Open HTML report in browser")
-    p_eval.add_argument("--fail-on", default="", help="Comma-separated blocking verdicts (default: fail,unverified)")
+    p_eval.add_argument("--fail-on", default="", help="Comma-separated blocking verdicts or 'none' (default: fail,unverified)")
     p_eval.add_argument("--fail-on-error", action="store_true", help="Alias for --fail-on fail,unverified")
+    p_eval.add_argument("--no-fail", action="store_true", help="Alias for --fail-on none (always exit 0 on verdict gates)")
     p_eval.add_argument("--repeat", type=int, default=0, help="Repeat each case k times (pass^k gate; default 1 or gate.repeat)")
     p_eval.add_argument("--min-pass-all", type=float, default=None, help="Fail (exit 1) if passAllKRate (pass^k) < threshold")
     p_eval.add_argument("--min-pass-lower-bound", type=float, default=None, help="Fail (exit 1) if wilson95.low < threshold")
 
-    # --- inspect ---
-    p_ins = sub.add_parser("inspect", help="Interactive browser probe: capture protocol, raw fixture & YAML draft")
-    p_ins.add_argument("url", help="Target Web Agent URL")
-    p_ins.add_argument("--out-dir", default=".", help="Output directory for inspect-report.json and YAML drafts")
-    p_ins.add_argument("--no-storage-state", action="store_true")
-
-    # --- doctor ---
-    p_doc = sub.add_parser("doctor", help="Read-only config, env, state_hooks & optional --live smoke check")
-    p_doc.add_argument("-c", "--config", dest="config", default="", help="Path to agent-eval.yaml")
-    p_doc.add_argument("--live", action="store_true", help="Send doctor.smoke_prompt (default 'ping') to verify selector & protocol")
-    p_doc.add_argument("--sample-target", default="", help="Target ID for read-only state_hooks.read() probe")
-    p_doc.add_argument("--allow-python-hooks", action="store_true")
-    p_doc.add_argument("--json", action="store_true")
+    # --- diff ---
+    p_diff = sub.add_parser("diff", help="Compare baseline vs current eval summary JSON for regressions")
+    p_diff.add_argument("baseline", help="Baseline eval summary JSON path")
+    p_diff.add_argument("current", help="Current eval summary JSON path")
+    p_diff.add_argument("--out-md", default="", help="Optional Markdown output path for PR comments")
+    p_diff.add_argument("--fail-on-regression", action="store_true", help="Exit 1 if any regression or new restore failure is found")
+    p_diff.add_argument("--json", action="store_true")
 
     # --- sandbox ---
     p_sb = sub.add_parser("sandbox", help="Run the bundled Order/Refund black-box Web Agent sandbox")
@@ -118,22 +151,48 @@ def main() -> int:
     p_sb.add_argument("--out-html", default="./sandbox-report.html")
     p_sb.add_argument("--out-json", default="./sandbox-summary.json")
 
-    # --- diff ---
-    p_diff = sub.add_parser("diff", help="Compare baseline vs current eval summary JSON for regressions")
-    p_diff.add_argument("baseline", help="Baseline eval summary JSON path")
-    p_diff.add_argument("current", help="Current eval summary JSON path")
-    p_diff.add_argument("--out-md", default="", help="Optional Markdown output path for PR comments")
-    p_diff.add_argument("--fail-on-regression", action="store_true", help="Exit 1 if any regression or new restore failure is found")
-    p_diff.add_argument("--json", action="store_true")
-
+    # --- lab (grouped research & diagnostic subcommands) ---
+    p_lab = sub.add_parser("lab", help="Research, diagnostics & analytics subcommands")
+    lab_sub = p_lab.add_subparsers(dest="lab_command", required=True)
     for subcmd, (_filename, desc) in _SCRIPT_SUBCOMMANDS.items():
-        sub.add_parser(subcmd, add_help=False, allow_abbrev=False, help=desc)
+        lab_sub.add_parser(subcmd, add_help=False, allow_abbrev=False, help=desc)
+
+    # Hidden legacy top-level aliases (intercepted before argparse so --help usage stays clean)
+    if len(sys.argv) >= 2 and sys.argv[1] in _SCRIPT_SUBCOMMANDS:
+        legacy_cmd = sys.argv[1]
+        print(
+            f"[DEPRECATED] Top-level '{legacy_cmd}' is deprecated; use 'agent-eval lab {legacy_cmd}' instead.",
+            file=sys.stderr,
+        )
+        return _dispatch_script_subcommand(legacy_cmd, sys.argv[2:])
 
     args, rest = parser.parse_known_args()
-    if args.command in _SCRIPT_SUBCOMMANDS:
-        return _dispatch_script_subcommand(args.command, rest)
+    if args.command == "lab":
+        return _dispatch_script_subcommand(args.lab_command, rest)
     if rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
+
+    if args.command == "init":
+        try:
+            outcomes = scaffold_project(
+                template=args.template,
+                out_dir=args.out_dir,
+                force=args.force,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return EXIT_CONFIG_OR_SAFETY_ERROR
+        if outcomes["written"]:
+            print(f"Created ({args.template}): {', '.join(outcomes['written'])}")
+        if outcomes["overwritten"]:
+            print(f"Overwritten (backup saved as *.bak): {', '.join(outcomes['overwritten'])}")
+        if outcomes["skipped"]:
+            print(f"Skipped existing (pass --force to overwrite): {', '.join(outcomes['skipped'])}")
+        if args.template == "pytest":
+            print("Next: run `pytest test_agent_eval.py --allow-write --agent-eval-report=./report.html`")
+        else:
+            print("Next: run `agent-eval doctor` then `agent-eval eval --allow-write`")
+        return EXIT_OK
 
     if args.command == "inspect":
         from agent_eval.core.inspector import run_interactive_inspect
@@ -143,6 +202,7 @@ def main() -> int:
                 args.url,
                 out_dir=Path(args.out_dir).resolve(),
                 save_storage_state=not args.no_storage_state,
+                force=args.force,
             )
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
@@ -246,7 +306,10 @@ def main() -> int:
 
     if args.command == "eval":
         try:
-            cfg, base_dir = load_config(args.config or None)
+            resolved_cfg_path: str | Path | None = args.config or discover_default_config()
+            if not args.config and resolved_cfg_path is not None and not args.json:
+                print(f"Using config: {resolved_cfg_path}")
+            cfg, base_dir = load_config(resolved_cfg_path)
             target = cfg["target"]
             dataset = args.dataset or cfg.get("dataset") or ""
             if not dataset:
@@ -263,11 +326,14 @@ def main() -> int:
             judge_mode = args.judge or judge_cfg.get("mode") or "auto"
             allow_write = bool(args.allow_write or (cfg.get("state") or {}).get("allow_write", False))
             screenshots = False if args.no_screenshots else bool(target.get("screenshots", True))
-            fail_on_list = (
-                parse_fail_on(args.fail_on)
-                if args.fail_on
-                else (["fail", "unverified"] if args.fail_on_error else list(cfg["gate"]["fail_on"]))
-            )
+            if args.no_fail:
+                fail_on_list = []
+            elif args.fail_on:
+                fail_on_list = parse_fail_on(args.fail_on)
+            elif args.fail_on_error:
+                fail_on_list = ["fail", "unverified"]
+            else:
+                fail_on_list = list(cfg["gate"]["fail_on"])
             target_spec = args.target or target.get("callable") or ""
             repeat = args.repeat if args.repeat > 0 else int(cfg["gate"].get("repeat") or 1)
             min_pass_all = (
@@ -386,10 +452,8 @@ def main() -> int:
 
             webbrowser.open(Path(args.out_html).resolve().as_uri())
 
-        enforce_gate = bool(args.fail_on or args.fail_on_error or args.config)
-        if enforce_gate:
-            if any(r.get("verdict") in fail_on_list for r in (summary.get("results") or [])):
-                return EXIT_GATE_FAILED
+        if any(r.get("verdict") in fail_on_list for r in (summary.get("results") or [])):
+            return EXIT_GATE_FAILED
         if min_lb is not None:
             decided = int(summary.get("decided") or 0)
             low_val = float((summary.get("wilson95") or {}).get("low") or 0.0)

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_eval.adapters import AdapterConfig, create_adapter
-from agent_eval.core.config import ConfigError, expand_env_vars, load_config
+from agent_eval.core.config import ConfigError, discover_default_config, expand_env_vars, load_config
 from agent_eval.core.quick_eval import load_dataset, resolve_preset_path
 from agent_eval.core.state_hooks import create_state_hook, extract_fields
 from agent_eval.core.write_guard import extract_write_spec
@@ -29,9 +29,23 @@ def run_doctor(
     checks: list[dict[str, str]] = []
     environ = env if env is not None else os.environ
 
+    resolved_cfg: Path | None = None
+    if config_path:
+        resolved_cfg = Path(config_path)
+    else:
+        resolved_cfg = discover_default_config()
+        if resolved_cfg is None:
+            _add_check(
+                checks,
+                "FAIL",
+                "config",
+                "No agent-eval.yaml found in current directory. Run `agent-eval init` or pass `-c <path>`.",
+            )
+            return {"ok": False, "checks": checks}
+
     try:
-        cfg, base_dir = load_config(config_path, env=environ)
-        _add_check(checks, "PASS", "config", f"Loaded valid config: {config_path or 'defaults'}")
+        cfg, base_dir = load_config(resolved_cfg, env=environ)
+        _add_check(checks, "PASS", "config", f"Loaded valid config: {resolved_cfg}")
     except (ConfigError, FileNotFoundError) as exc:
         _add_check(checks, "FAIL", "config", str(exc))
         return {"ok": False, "checks": checks}
@@ -114,7 +128,7 @@ def run_doctor(
             if target.get("http") is not None:
                 extra["http"] = target["http"]
             adapter_key = str(target["adapter"])
-            default_url = "" if adapter_key == "python_callable" else "http://127.0.0.1:3000"
+            default_url = "http://127.0.0.1:3000" if adapter_key in ("generic_web", "default") else ""
             adapter = create_adapter(
                 AdapterConfig(
                     site_key=adapter_key,

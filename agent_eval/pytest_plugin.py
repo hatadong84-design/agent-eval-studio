@@ -51,6 +51,17 @@ def pytest_configure(config: pytest.Config) -> None:
     config.stash[_RESULTS_KEY] = []
 
 
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Block any @pytest.mark.agent_write test during setup unless --allow-write is set."""
+    if item.get_closest_marker("agent_write") is not None and not bool(item.config.getoption("--allow-write")):
+        pytest.fail(
+            PYTEST_WRITE_GATE_REFUSED.format(
+                msg=f"Test '{item.nodeid}' is marked @pytest.mark.agent_write"
+            ),
+            pytrace=False,
+        )
+
+
 @pytest.fixture
 def write_guard(request: pytest.FixtureRequest) -> WriteGuardSession:
     """Fixture providing a WriteGuardSession bound to pytest CLI flags and session reporting."""

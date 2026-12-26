@@ -231,9 +231,9 @@ def test_refund(write_guard):
         assert hook.db["ORD-1"]["status"] == "paid"
 """
     )
-    # Run without --allow-write (and without -p, verifying pytest11 auto-discovery) -> MUST FAIL (never silently skip)
+    # Run without --allow-write (and without -p, verifying pytest11 auto-discovery) -> MUST block at setup (never silently skip)
     result = pytester.runpytest("-W", "error::pytest.PytestUnknownMarkWarning")
-    result.assert_outcomes(failed=1, skipped=0)
+    result.assert_outcomes(errors=1, failed=0, skipped=0)
     assert "--allow-write" in result.stdout.str()
     assert "agent_write" in result.stdout.str()
 
