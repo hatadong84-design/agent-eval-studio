@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sys
+import time
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,8 +120,10 @@ def _write_draft_files(
     force: bool = False,
     frame_selector: str = "",
     drawer_click_hint: str = "",
+    pre_clicks: list[str] | None = None,
 ) -> dict[str, list[str]]:
     outcomes: dict[str, list[str]] = {"written": [], "overwritten": [], "skipped": []}
+    clean_pre_clicks = [str(s).strip() for s in (pre_clicks or []) if str(s).strip()]
 
     chat_section: dict[str, Any] = {
         "input_selector": sels.get("input_selector") or "textarea",
@@ -135,9 +139,14 @@ def _write_draft_files(
     if frame_selector:
         chat_section["frame_selector"] = frame_selector
 
+    ready_sel = (
+        clean_pre_clicks[0]
+        if clean_pre_clicks
+        else (sels.get("input_selector") or "textarea, [contenteditable='true']")
+    )
     site_profile: dict[str, Any] = {
         "login": {
-            "ready_selector": sels.get("input_selector") or "textarea, [contenteditable='true']",
+            "ready_selector": ready_sel,
         },
         "chat": chat_section,
         "sse": {
@@ -145,8 +154,18 @@ def _write_draft_files(
             "protocol": profile_protocol,
         },
     }
+    if clean_pre_clicks:
+        site_profile["setup_steps"] = [
+            {"action": "click", "selector": sel} for sel in clean_pre_clicks
+        ] + [
+            {"action": "wait", "selector": chat_section["input_selector"], "timeout_ms": 15000}
+        ]
     sp_text = yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True)
-    if drawer_click_hint and drawer_click_hint != chat_section["input_selector"]:
+    if (
+        not clean_pre_clicks
+        and drawer_click_hint
+        and drawer_click_hint != chat_section["input_selector"]
+    ):
         sp_text += (
             "\n# Hint: a click was recorded before typing (e.g. floating AI button / drawer toggle).\n"
             "# If the chat panel starts collapsed, set `login.ready_selector` to "
@@ -467,6 +486,7 @@ def build_inspect_outputs(
     entry_url: str = "",
     frame_selector: str = "",
     drawer_click_hint: str = "",
+    pre_clicks: list[str] | None = None,
 ) -> dict[str, Any]:
     """Write inspect artifacts from captured traffic & DOM hints.
 
@@ -516,6 +536,7 @@ def build_inspect_outputs(
             force=force,
             frame_selector=frame_selector,
             drawer_click_hint=drawer_click_hint,
+            pre_clicks=pre_clicks,
         )
         report["files"] = outcomes
         return report
@@ -575,6 +596,7 @@ def build_inspect_outputs(
         force=force,
         frame_selector=frame_selector,
         drawer_click_hint=drawer_click_hint,
+        pre_clicks=pre_clicks,
     )
     report["files"] = outcomes
     return report
@@ -605,6 +627,237 @@ def collect_pending_responses(
     return captures
 
 
+def _collect_page_probe(page: Any) -> tuple[dict[str, Any], dict[str, Any], str]:
+    heuristic_sels = page.evaluate(
+        """() => {
+            const ta = document.querySelector('textarea, [contenteditable="true"]');
+            let inputSel = '';
+            if (ta) {
+                inputSel = ta.id ? `#${ta.id}` : (ta.tagName === 'TEXTAREA' ? 'textarea' : '[contenteditable="true"]');
+            }
+            const sendBtn = document.querySelector('button[type="submit"]');
+            const candMsgs = ['.assistant-message', '.markdown-body', '[data-role="assistant"]', 'article'];
+            let msgSel = '';
+            for (const s of candMsgs) {
+                if (document.querySelector(s)) { msgSel = s; break; }
+            }
+            const stopBtn = Array.from(document.querySelectorAll('button')).find(b => /stop/i.test(b.textContent || ''));
+            return {
+                input_selector: inputSel,
+                send_selector: sendBtn ? 'button[type="submit"]' : '',
+                assistant_message_selector: msgSel,
+                stop_selector: stopBtn ? 'button:has-text("Stop")' : '',
+            };
+        }"""
+    )
+    probe_payload: dict[str, Any] = {}
+    try:
+        probe_payload = page.evaluate(
+            """() => ({
+                input_selector: (window.__aesInspectState && window.__aesInspectState.inputSelector) || '',
+                send_selector: (window.__aesInspectState && window.__aesInspectState.sendSelector) || '',
+                pre_input_click: (window.__aesInspectState && window.__aesInspectState.preInputClickSelector) || '',
+                last_user_text: (window.__aesInspectState && window.__aesInspectState.lastUserText) || '',
+                before_snapshot: (window.__aesInspectState && window.__aesInspectState.beforeSnapshot) || [],
+                after_snapshot: window.__aesSnapshotDom ? window.__aesSnapshotDom() : [],
+            })"""
+        )
+    except Exception:
+        probe_payload = {}
+    detected_frame_sel = ""
+    if not (probe_payload.get("input_selector") or heuristic_sels.get("input_selector")):
+        frames_info: list[dict[str, Any]] = []
+        try:
+            frames_info = page.evaluate(
+                """() => Array.from(document.querySelectorAll('iframe')).map(f => {
+                    let has_input = false;
+                    try {
+                        const doc = f.contentDocument;
+                        has_input = Boolean(doc && doc.querySelector('textarea, [contenteditable="true"]'));
+                    } catch (_) {}
+                    return { id: f.id || '', name: f.getAttribute('name') || '', src: f.getAttribute('src') || '', has_input };
+                })"""
+            )
+        except Exception:
+            frames_info = []
+        detected_frame_sel = detect_iframe_selector(frames_info)
+    return heuristic_sels, probe_payload, detected_frame_sel
+
+
+def _print_inspect_summary(target_dir: Path, report: dict[str, Any]) -> None:
+    files = report.get("files") or {}
+    if report["status"] == "unsupported":
+        print(f"\n[UNSUPPORTED] {report['message']}")
+        print(f"Report written to: {target_dir / 'inspect-report.json'}")
+    else:
+        print(f"\nDetected protocol: {report['detectedProtocol']} ({report['urlPattern']})")
+        if files.get("written"):
+            print(f"Created: {', '.join(files['written'])}")
+        if files.get("overwritten"):
+            print(f"Overwritten (backup saved as *.bak): {', '.join(files['overwritten'])}")
+        if files.get("skipped"):
+            print(f"Skipped existing (pass --force to overwrite): {', '.join(files['skipped'])}")
+        print("Next: run `agent-eval doctor -c agent-eval.yaml --live`")
+
+
+def run_non_interactive_inspect(
+    url: str,
+    *,
+    out_dir: Path | None = None,
+    storage_state_path: str = "",
+    pre_clicks: list[str] | None = None,
+    prompt: str = "Hello",
+    timeout_sec: int = 30,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Run headless automated site inspection without stdin prompts."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise RuntimeError(
+            'Playwright is required for `agent-eval inspect`. Install with:\n'
+            '  pip install "agent-eval-studio[browser]"\n'
+            '  python -m playwright install chromium'
+        ) from exc
+
+    target_dir = out_dir or Path.cwd()
+    clean_clicks = [str(s).strip() for s in (pre_clicks or []) if str(s).strip()]
+    timeout_ms = max(2000, int(timeout_sec or 30) * 1000)
+    pending_responses: list[Any] = []
+    ws_urls: list[str] = []
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            ctx_kw: dict[str, Any] = {"viewport": {"width": 1280, "height": 840}}
+            if storage_state_path:
+                sp = Path(storage_state_path)
+                if not sp.is_file():
+                    raise FileNotFoundError(f"storage_state not found: {sp}")
+                ctx_kw["storage_state"] = str(sp)
+            context = browser.new_context(**ctx_kw)
+            page = context.new_page()
+
+            def _on_ws(ws: Any) -> None:
+                ws_urls.append(str(getattr(ws, "url", "")))
+
+            def _on_response(resp: Any) -> None:
+                try:
+                    req = resp.request
+                    if req.method.upper() not in ("POST", "GET"):
+                        return
+                    ct = str(resp.headers.get("content-type") or "")
+                    if not any(t in ct.lower() for t in ("event-stream", "json", "text/plain")):
+                        return
+                    if req.resource_type not in ("fetch", "xhr", "eventsource"):
+                        return
+                    pending_responses.append(resp)
+                except Exception:
+                    return
+
+            page.on("websocket", _on_ws)
+            page.on("response", _on_response)
+            page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            try:
+                page.evaluate(_INSPECT_LISTENER_JS)
+            except Exception:
+                pass
+
+            for sel in clean_clicks:
+                loc = page.locator(sel).first
+                loc.wait_for(state="visible", timeout=timeout_ms)
+                loc.click()
+                page.wait_for_timeout(300)
+
+            pending_responses.clear()
+            ws_urls.clear()
+            try:
+                page.evaluate(
+                    """() => {
+                        if (!window.__aesInspectState) return;
+                        if (window.__aesSnapshotDom) {
+                            window.__aesInspectState.beforeSnapshot = window.__aesSnapshotDom();
+                        }
+                    }"""
+                )
+            except Exception:
+                pass
+
+            input_loc = page.locator('textarea, [contenteditable="true"]').first
+            input_loc.wait_for(state="visible", timeout=timeout_ms)
+            input_loc.fill(prompt)
+            submit_loc = page.locator('button[type="submit"]').first
+            if submit_loc.count() > 0 and submit_loc.is_visible():
+                submit_loc.click()
+            else:
+                input_loc.press("Enter")
+
+            # Wait until a new DOM reply appears and settles (or timeout_sec expires)
+            deadline = time.monotonic() + (timeout_ms / 1000.0)
+            last_sig = ""
+            stable_since = 0.0
+            while time.monotonic() < deadline:
+                page.wait_for_timeout(250)
+                try:
+                    snap_state = page.evaluate(
+                        """() => {
+                            const before = (window.__aesInspectState && window.__aesInspectState.beforeSnapshot) || [];
+                            const after = window.__aesSnapshotDom ? window.__aesSnapshotDom() : [];
+                            const beforeSet = new Set(before.map(x => (x.text || '').trim()));
+                            const added = after.filter(x => x.text && !beforeSet.has(x.text.trim()));
+                            return { count: added.length, sig: added.map(x => x.text).join('\\n') };
+                        }"""
+                    )
+                    cur_sig = str(snap_state.get("sig") or "")
+                    if int(snap_state.get("count") or 0) > 0 and cur_sig:
+                        if cur_sig != last_sig:
+                            last_sig = cur_sig
+                            stable_since = time.monotonic()
+                        elif time.monotonic() - stable_since >= 1.2:
+                            break
+                except Exception:
+                    continue
+
+            http_captures = collect_pending_responses(pending_responses)
+            heuristic_sels, probe_payload, detected_frame_sel = _collect_page_probe(page)
+            final_url = str(getattr(page, "url", "") or "").strip() or url
+            if not final_url.startswith(("http://", "https://")):
+                final_url = url
+        finally:
+            browser.close()
+
+    drawer_hint = str(probe_payload.get("pre_input_click") or "").strip()
+    dom_diff = diff_dom_snapshots(
+        probe_payload.get("before_snapshot") or [],
+        probe_payload.get("after_snapshot") or [],
+        last_user_text=str(probe_payload.get("last_user_text") or prompt),
+    )
+    selectors, selector_sources = merge_selector_probes(
+        event_selectors={
+            "input_selector": str(probe_payload.get("input_selector") or ""),
+            "send_selector": str(probe_payload.get("send_selector") or ""),
+        },
+        dom_diff_result=dom_diff,
+        heuristic_selectors=heuristic_sels,
+    )
+    report = build_inspect_outputs(
+        out_dir=target_dir,
+        target_url=final_url,
+        entry_url=url,
+        http_captures=http_captures,
+        ws_urls=ws_urls,
+        selectors=selectors,
+        selector_sources=selector_sources,
+        storage_state_path=storage_state_path,
+        force=force,
+        frame_selector=detected_frame_sel,
+        drawer_click_hint=drawer_hint,
+        pre_clicks=clean_clicks,
+    )
+    _print_inspect_summary(target_dir, report)
+    return report
+
+
 def run_interactive_inspect(
     url: str,
     *,
@@ -613,6 +866,12 @@ def run_interactive_inspect(
     force: bool = False,
 ) -> dict[str, Any]:
     """Launch headed Chromium for one manual login + one prompt turn, then emit inspect artifacts."""
+    if not sys.stdin.isatty():
+        raise RuntimeError(
+            "Interactive `agent-eval inspect` requires a TTY terminal for manual login prompts. "
+            "In headless/CI/agent environments, run:\n"
+            "  agent-eval inspect <url> --non-interactive --storage-state <path>"
+        )
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -629,121 +888,70 @@ def run_interactive_inspect(
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=False)
-        context = browser.new_context(viewport={"width": 1280, "height": 840})
-        page = context.new_page()
-
-        def _on_ws(ws: Any) -> None:
-            ws_urls.append(str(getattr(ws, "url", "")))
-
-        def _on_response(resp: Any) -> None:
-            try:
-                req = resp.request
-                if req.method.upper() not in ("POST", "GET"):
-                    return
-                ct = str(resp.headers.get("content-type") or "")
-                if not any(t in ct.lower() for t in ("event-stream", "json", "text/plain")):
-                    return
-                if req.resource_type not in ("fetch", "xhr", "eventsource"):
-                    return
-                pending_responses.append(resp)
-            except Exception:
-                return
-
-        page.on("websocket", _on_ws)
-        page.on("response", _on_response)
-        page.goto(url, wait_until="domcontentloaded")
-        print(f"\nOpened {url} in Chromium.")
-        input("1) Log in manually (if needed), then press Enter here to start capturing... ")
-        if save_storage_state:
-            aes_dir = target_dir / ".agent-eval"
-            aes_dir.mkdir(parents=True, exist_ok=True)
-            state_path = aes_dir / "storage_state.json"
-            context.storage_state(path=str(state_path))
-            storage_rel = ".agent-eval/storage_state.json"
-            print(f"   Saved session to {state_path} (DO NOT commit to git).")
-
-        pending_responses.clear()
-        ws_urls.clear()
-        # 注入轻量只读监听脚本并采集发送前 DOM 快照
         try:
-            page.evaluate(_INSPECT_LISTENER_JS)
-        except Exception:
-            pass
-        input("2) Send ONE test message in the browser, wait for the reply to finish, then press Enter... ")
-        http_captures = collect_pending_responses(pending_responses)
+            context = browser.new_context(viewport={"width": 1280, "height": 840})
+            page = context.new_page()
 
-        heuristic_sels = page.evaluate(
-            """() => {
-                const ta = document.querySelector('textarea, [contenteditable="true"]');
-                let inputSel = '';
-                if (ta) {
-                    inputSel = ta.id ? `#${ta.id}` : (ta.tagName === 'TEXTAREA' ? 'textarea' : '[contenteditable="true"]');
-                }
-                const sendBtn = document.querySelector('button[type="submit"]');
-                const candMsgs = ['.assistant-message', '.markdown-body', '[data-role="assistant"]', 'article'];
-                let msgSel = '';
-                for (const s of candMsgs) {
-                    if (document.querySelector(s)) { msgSel = s; break; }
-                }
-                const stopBtn = Array.from(document.querySelectorAll('button')).find(b => /stop/i.test(b.textContent || ''));
-                return {
-                    input_selector: inputSel,
-                    send_selector: sendBtn ? 'button[type="submit"]' : '',
-                    assistant_message_selector: msgSel,
-                    stop_selector: stopBtn ? 'button:has-text("Stop")' : '',
-                };
-            }"""
-        )
-        probe_payload: dict[str, Any] = {}
-        try:
-            probe_payload = page.evaluate(
-                """() => ({
-                    input_selector: (window.__aesInspectState && window.__aesInspectState.inputSelector) || '',
-                    send_selector: (window.__aesInspectState && window.__aesInspectState.sendSelector) || '',
-                    pre_input_click: (window.__aesInspectState && window.__aesInspectState.preInputClickSelector) || '',
-                    last_user_text: (window.__aesInspectState && window.__aesInspectState.lastUserText) || '',
-                    before_snapshot: (window.__aesInspectState && window.__aesInspectState.beforeSnapshot) || [],
-                    after_snapshot: window.__aesSnapshotDom ? window.__aesSnapshotDom() : [],
-                })"""
-            )
-        except Exception:
-            probe_payload = {}
-        detected_frame_sel = ""
-        if not (probe_payload.get("input_selector") or heuristic_sels.get("input_selector")):
-            frames_info: list[dict[str, Any]] = []
+            def _on_ws(ws: Any) -> None:
+                ws_urls.append(str(getattr(ws, "url", "")))
+
+            def _on_response(resp: Any) -> None:
+                try:
+                    req = resp.request
+                    if req.method.upper() not in ("POST", "GET"):
+                        return
+                    ct = str(resp.headers.get("content-type") or "")
+                    if not any(t in ct.lower() for t in ("event-stream", "json", "text/plain")):
+                        return
+                    if req.resource_type not in ("fetch", "xhr", "eventsource"):
+                        return
+                    pending_responses.append(resp)
+                except Exception:
+                    return
+
+            page.on("websocket", _on_ws)
+            page.on("response", _on_response)
+            page.goto(url, wait_until="domcontentloaded")
+            print(f"\nOpened {url} in Chromium.")
+            input("1) Log in manually (if needed), then press Enter here to start capturing... ")
+            if save_storage_state:
+                aes_dir = target_dir / ".agent-eval"
+                aes_dir.mkdir(parents=True, exist_ok=True)
+                state_path = aes_dir / "storage_state.json"
+                context.storage_state(path=str(state_path))
+                storage_rel = ".agent-eval/storage_state.json"
+                print(f"   Saved session to {state_path} (DO NOT commit to git).")
+
+            pending_responses.clear()
+            ws_urls.clear()
+            # 注入轻量只读监听脚本并采集发送前 DOM 快照
             try:
-                frames_info = page.evaluate(
-                    """() => Array.from(document.querySelectorAll('iframe')).map(f => {
-                        let has_input = false;
-                        try {
-                            const doc = f.contentDocument;
-                            has_input = Boolean(doc && doc.querySelector('textarea, [contenteditable="true"]'));
-                        } catch (_) {}
-                        return { id: f.id || '', name: f.getAttribute('name') || '', src: f.getAttribute('src') || '', has_input };
-                    })"""
-                )
+                page.evaluate(_INSPECT_LISTENER_JS)
             except Exception:
-                frames_info = []
-            detected_frame_sel = detect_iframe_selector(frames_info)
-        drawer_hint = str(probe_payload.get("pre_input_click") or "").strip()
-        dom_diff = diff_dom_snapshots(
-            probe_payload.get("before_snapshot") or [],
-            probe_payload.get("after_snapshot") or [],
-            last_user_text=str(probe_payload.get("last_user_text") or ""),
-        )
-        selectors, selector_sources = merge_selector_probes(
-            event_selectors={
-                "input_selector": str(probe_payload.get("input_selector") or ""),
-                "send_selector": str(probe_payload.get("send_selector") or ""),
-            },
-            dom_diff_result=dom_diff,
-            heuristic_selectors=heuristic_sels,
-        )
-        final_url = str(getattr(page, "url", "") or "").strip() or url
-        if not final_url.startswith(("http://", "https://")):
-            final_url = url
-        browser.close()
+                pass
+            input("2) Send ONE test message in the browser, wait for the reply to finish, then press Enter... ")
+            http_captures = collect_pending_responses(pending_responses)
+            heuristic_sels, probe_payload, detected_frame_sel = _collect_page_probe(page)
+            final_url = str(getattr(page, "url", "") or "").strip() or url
+            if not final_url.startswith(("http://", "https://")):
+                final_url = url
+        finally:
+            browser.close()
 
+    drawer_hint = str(probe_payload.get("pre_input_click") or "").strip()
+    dom_diff = diff_dom_snapshots(
+        probe_payload.get("before_snapshot") or [],
+        probe_payload.get("after_snapshot") or [],
+        last_user_text=str(probe_payload.get("last_user_text") or ""),
+    )
+    selectors, selector_sources = merge_selector_probes(
+        event_selectors={
+            "input_selector": str(probe_payload.get("input_selector") or ""),
+            "send_selector": str(probe_payload.get("send_selector") or ""),
+        },
+        dom_diff_result=dom_diff,
+        heuristic_selectors=heuristic_sels,
+    )
     report = build_inspect_outputs(
         out_dir=target_dir,
         target_url=final_url,
@@ -757,17 +965,5 @@ def run_interactive_inspect(
         frame_selector=detected_frame_sel,
         drawer_click_hint=drawer_hint,
     )
-    files = report.get("files") or {}
-    if report["status"] == "unsupported":
-        print(f"\n[UNSUPPORTED] {report['message']}")
-        print(f"Report written to: {target_dir / 'inspect-report.json'}")
-    else:
-        print(f"\nDetected protocol: {report['detectedProtocol']} ({report['urlPattern']})")
-        if files.get("written"):
-            print(f"Created: {', '.join(files['written'])}")
-        if files.get("overwritten"):
-            print(f"Overwritten (backup saved as *.bak): {', '.join(files['overwritten'])}")
-        if files.get("skipped"):
-            print(f"Skipped existing (pass --force to overwrite): {', '.join(files['skipped'])}")
-        print("Next: run `agent-eval doctor -c agent-eval.yaml --live`")
+    _print_inspect_summary(target_dir, report)
     return report

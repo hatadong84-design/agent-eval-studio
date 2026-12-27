@@ -191,6 +191,7 @@ class HttpAgentAdapter(SiteAdapter):
 
             trace = {
                 "evidence": "trace",
+                "protocol": "json",
                 "sessionId": self._session_id,
                 "toolCalls": tool_calls,
                 "retrievalQueries": [],

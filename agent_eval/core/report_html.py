@@ -6,7 +6,11 @@ import html
 import json
 from typing import Any
 
-from agent_eval.core.messages import RULE_ONLY_WARNING_BANNER, UNVERIFIED_REASON_LABELS
+from agent_eval.core.messages import (
+    RULE_CODE_DESCRIPTIONS,
+    RULE_ONLY_WARNING_BANNER,
+    UNVERIFIED_REASON_LABELS,
+)
 
 
 def build_runnable_case_spec(row: dict[str, Any]) -> dict[str, Any]:
@@ -56,29 +60,76 @@ def render_html_report(summary: dict[str, Any]) -> str:
     generated_at = esc(str(summary.get("generatedAt") or ""))
     unverified_cnt = int(summary.get("unverified") or 0)
     unverified_breakdown = summary.get("unverifiedBreakdown") or {}
+    tool_call_cases = int(
+        summary.get("toolCallCaseCount")
+        if summary.get("toolCallCaseCount") is not None
+        else sum(
+            1
+            for r in (summary.get("results") or [])
+            if isinstance(r, dict) and isinstance(r.get("trace"), dict) and bool(r["trace"].get("toolCalls"))
+        )
+    )
 
     banners_html = ""
+    rerun_info = summary.get("rerunInfo") if isinstance(summary.get("rerunInfo"), dict) else None
+    if rerun_info:
+        if rerun_info.get("rerunSubset"):
+            orig_total = int(rerun_info.get("originalTotal") or 0)
+            r_seqs = ", ".join(f"Q{s}" for s in (rerun_info.get("rerunSeqs") or []))
+            banners_html += (
+                '<div class="banner banner-fail" id="bannerRerunSubset">'
+                f'<strong data-i18n="rerunSubsetTitle">RERUN SUBSET ONLY — Not a Full Suite Result</strong> '
+                f'<span data-i18n="rerunSubsetDesc">Showing only rerun case(s) ({esc(r_seqs)}) out of {orig_total} original case(s). Remove --no-merge-rerun to produce a merged full report.</span>'
+                "</div>"
+            )
+        elif rerun_info.get("merged"):
+            r_seqs = ", ".join(f"Q{s}" for s in (rerun_info.get("rerunSeqs") or []))
+            rec_seqs = ", ".join(f"Q{s}" for s in (rerun_info.get("recoveredSeqs") or [])) or "none"
+            banners_html += (
+                '<div class="banner banner-info" id="bannerRerunMerged">'
+                f'<strong data-i18n="rerunMergedTitle">Rerun Merged Report</strong> '
+                f'<span data-i18n="rerunMergedDesc">Replaced {esc(r_seqs)} from previous summary ({esc(str(rerun_info.get("rerunFrom") or ""))}); recovered: {esc(rec_seqs)}.</span>'
+                "</div>"
+            )
     if summary.get("interrupted"):
         banners_html += (
-            '<div class="banner banner-warn" data-i18n-block="interrupted">'
-            '<strong>INTERRUPTED — Partial Report Saved Safely</strong> '
-            '<span>Remaining cases were skipped after Ctrl+C; active WriteGuard restores were executed before saving.</span>'
+            '<div class="banner banner-warn" id="bannerInterrupted">'
+            '<strong data-i18n="interruptedTitle">INTERRUPTED — Partial Report Saved Safely</strong> '
+            '<span data-i18n="interruptedDesc">Remaining cases were skipped after Ctrl+C; active WriteGuard restores were executed before saving.</span>'
             "</div>"
         )
     if unverified_cnt > 0:
         items = "".join(
-            f"<li><code>{esc(str(k))}</code>: <b>{int(v)}</b> — {esc(UNVERIFIED_REASON_LABELS.get(str(k), str(k)))}</li>"
+            f'<li><code>{esc(str(k))}</code>: <b>{int(v)}</b> — <span class="unver-label" data-unver-key="{esc(str(k))}">{esc(UNVERIFIED_REASON_LABELS.get(str(k), str(k)))}</span></li>'
             for k, v in sorted(unverified_breakdown.items())
         )
         banners_html += (
-            f'<div class="banner banner-unverified">'
-            f'<strong>UNVERIFIED ({unverified_cnt} case(s)) — Acceptance Not Verified</strong>'
+            f'<div class="banner banner-unverified" id="bannerUnverified">'
+            f'<strong data-i18n="unverifiedTitle">UNVERIFIED ({unverified_cnt} case(s)) — Acceptance Not Verified</strong>'
             f"<ul>{items}</ul></div>"
         )
-    if summary.get("judgeMode") == "rule":
-        banners_html += f'<div class="banner banner-warn"><strong>Warning:</strong> {esc(RULE_ONLY_WARNING_BANNER)}</div>'
+    is_rule_only = summary.get("judgeMode") == "rule"
+    rule_only_en_json = json.dumps(RULE_ONLY_WARNING_BANNER if is_rule_only else "", ensure_ascii=False)
+    rule_only_zh_json = json.dumps(
+        "当前为纯规则模式（未配置大模型裁判）：在 36 题盲评校准集中纯规则 fail 类假通过率为 3/12（25.0%）。建议配置 JUDGE_API_KEY + JUDGE_MODEL（或 LLM_API_KEY）启用混合复核。"
+        if is_rule_only
+        else "",
+        ensure_ascii=False,
+    )
+    if is_rule_only:
+        banners_html += (
+            '<div class="banner banner-warn" id="bannerRuleOnly">'
+            f'<strong data-i18n="warningLabel">Warning:</strong> '
+            f'<span data-i18n="ruleOnlyWarn">{esc(RULE_ONLY_WARNING_BANNER)}</span>'
+            "</div>"
+        )
     if summary.get("lowSampleWarning"):
-        banners_html += f'<div class="banner banner-info"><strong>Note:</strong> {esc(str(summary["lowSampleWarning"]))}</div>'
+        banners_html += (
+            '<div class="banner banner-info" id="bannerLowSample">'
+            f'<strong data-i18n="noteLabel">Note:</strong> '
+            f'<span data-i18n="lowSampleWarn">{esc(str(summary["lowSampleWarning"]))}</span>'
+            "</div>"
+        )
 
     repeat_k = int(summary.get("repeatK") or 1)
     repeat_kpi_html = ""
@@ -86,12 +137,29 @@ def render_html_report(summary: dict[str, Any]) -> str:
         p_all = round(float(summary.get("passAllKRate") or 0.0) * 100, 1)
         p_at = round(float(summary.get("passAtKRate") or 0.0) * 100, 1)
         repeat_kpi_html = (
-            f'<div class="banner banner-info">'
-            f"<strong>Repeat Reliability (k={repeat_k}):</strong> "
+            f'<div class="banner banner-info" id="bannerRepeat">'
+            f'<strong data-i18n="repeatLabel">Repeat Reliability (k={repeat_k}):</strong> '
             f"pass^{repeat_k} = <b>{p_all}%</b> · pass@{repeat_k} = <b>{p_at}%</b>"
             f"</div>"
         )
     rows_json = json.dumps(summary.get("results") or [], ensure_ascii=False).replace("</", "<\\/")
+    rule_descs_json = json.dumps(RULE_CODE_DESCRIPTIONS, ensure_ascii=False).replace("</", "<\\/")
+    unver_en_json = json.dumps(UNVERIFIED_REASON_LABELS, ensure_ascii=False).replace("</", "<\\/")
+    meta_json = json.dumps(
+        {
+            "unverifiedCnt": unverified_cnt,
+            "decidedN": int(wilson.get("N") or 0),
+            "ciLow": ci_low,
+            "ciHigh": ci_high,
+            "repeatK": repeat_k,
+            "rerunSeqs": (rerun_info.get("rerunSeqs") if rerun_info else []) or [],
+            "recoveredSeqs": (rerun_info.get("recoveredSeqs") if rerun_info else []) or [],
+            "originalTotal": int(rerun_info.get("originalTotal") or 0) if rerun_info else 0,
+            "rerunFrom": str(rerun_info.get("rerunFrom") or "") if rerun_info else "",
+            "toolCallCases": tool_call_cases,
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -125,8 +193,14 @@ def render_html_report(summary: dict[str, Any]) -> str:
   .banner {{ border-radius: 10px; padding: 12px 14px; font-size: 13px; margin-bottom: 12px; border: 1px solid; }}
   .banner ul {{ margin: 6px 0 0; padding-left: 18px; }}
   .banner-unverified {{ background: #f5f3ff; border-color: var(--unver-bd); color: #4c1d95; }}
+  .banner-fail {{ background: var(--fail-bg); border-color: var(--fail-bd); color: var(--fail); }}
   .banner-warn {{ background: #fffbeb; border-color: #fcd34d; color: #78350f; }}
   .banner-info {{ background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }}
+  .legend {{ margin-top: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; font-size: 12px; color: var(--muted); }}
+  .legend > summary {{ cursor: pointer; font-weight: 600; color: var(--text); }}
+  .legend-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px 16px; margin-top: 10px; }}
+  .legend-item {{ display: flex; gap: 8px; align-items: baseline; line-height: 1.45; }}
+  .rule-chip {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 700; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 5px; white-space: nowrap; }}
   .kpis {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }}
   .kpi {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }}
   .kpi-label {{ font-size: 12px; color: var(--muted); font-weight: 500; }}
@@ -254,9 +328,9 @@ def render_html_report(summary: dict[str, Any]) -> str:
       <div class="kpi-note">adapter: {esc(str(summary.get('adapter') or 'mock'))}</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label" data-i18n="kpiEvidence">Trace &amp; Write Evidence</div>
+      <div class="kpi-label" data-i18n="kpiEvidence">Trace Captured</div>
       <div class="kpi-val">{int(summary.get('traceCount') or 0)} / {int(summary.get('total') or 0)}</div>
-      <div class="kpi-note"><span data-i18n="restoresConfirmed">restores confirmed</span>: {int(summary.get('restoreConfirmedCount') or 0)}</div>
+      <div class="kpi-note"><span data-i18n="toolCallsIn">tool calls in</span> {tool_call_cases} · <span data-i18n="restoresConfirmed">restores confirmed</span>: {int(summary.get('restoreConfirmedCount') or 0)}</div>
     </div>
   </section>
 
@@ -284,6 +358,11 @@ def render_html_report(summary: dict[str, Any]) -> str:
     </table>
   </div>
 
+  <details class="legend" id="ruleLegend">
+    <summary data-i18n="ruleLegendTitle">Rule Code Reference</summary>
+    <div class="legend-grid" id="ruleLegendGrid"></div>
+  </details>
+
   <footer data-i18n="footer">Agent Eval Studio · Single-file Offline Acceptance Report · Zero external CDN dependencies</footer>
 </div>
 
@@ -293,6 +372,23 @@ def render_html_report(summary: dict[str, Any]) -> str:
 
 <script>
 const DATA = {rows_json};
+const RULE_DESCS = {rule_descs_json};
+const META = {meta_json};
+const UNVER_EN = {unver_en_json};
+const UNVER_ZH = {{
+  write_baseline_unavailable: '写前基线快照不可用（安全拦停，未发指令）',
+  readback_unavailable: '写后独立回读超时或失败',
+  write_restore_unconfirmed: '检测到数据变更但自动回滚未能二次确认',
+  write_no_state_change: '写前状态已等于预期且未观测到新变更',
+  trace_parse_error: '非空回复但未解析出任何结构化事件',
+  capture_unsupported: '目标通道不支持抓包（如 WebSocket 或未映射工具载荷）',
+  judge_parse_error: '大模型裁判输出解析失败（安全拦停）',
+  llm_judge_required: '包含 llm_rubric 断言但当前为纯规则模式',
+  runtime_error: '执行或浏览器运行时错误',
+  needs_human_review: '边界用例待人工复核',
+  auth_session_expired: '登录态已过期或被重定向至登录墙',
+  target_lock_timeout: '获取目标级并发互斥锁超时（安全拦停，未发指令）',
+}};
 let activeFilter = 'all';
 let currentLang = 'en';
 let currentFilteredSeqs = [];
@@ -306,8 +402,22 @@ const I18N = {{
     kpiPass: 'passRateDecided (pass / decided)',
     kpiTotal: 'Total Cases',
     kpiLatency: 'Latency (Median / P90)',
-    kpiEvidence: 'Trace & Write Evidence',
+    kpiEvidence: 'Trace Captured',
+    toolCallsIn: 'tool calls in',
     restoresConfirmed: 'restores confirmed',
+    warningLabel: 'Warning:',
+    noteLabel: 'Note:',
+    ruleOnlyWarn: {rule_only_en_json},
+    lowSampleWarn: `LOW_SAMPLE_CONFIDENCE (decided N=${{META.decidedN}} < 20): interpret Wilson 95% CI [${{META.ciLow.toFixed(1)}}%, ${{META.ciHigh.toFixed(1)}}%] cautiously. Use --min-pass-lower-bound to gate.`,
+    unverifiedTitle: `UNVERIFIED (${{META.unverifiedCnt}} case(s)) — Acceptance Not Verified`,
+    interruptedTitle: 'INTERRUPTED — Partial Report Saved Safely',
+    interruptedDesc: 'Remaining cases were skipped after Ctrl+C; active WriteGuard restores were executed before saving.',
+    repeatLabel: `Repeat Reliability (k=${{META.repeatK}}):`,
+    rerunSubsetTitle: 'RERUN SUBSET ONLY — Not a Full Suite Result',
+    rerunSubsetDesc: `Showing only rerun case(s) (${{META.rerunSeqs.map(s => 'Q'+s).join(', ')}}) out of ${{META.originalTotal}} original case(s). Remove --no-merge-rerun to produce a merged full report.`,
+    rerunMergedTitle: 'Rerun Merged Report',
+    rerunMergedDesc: `Replaced ${{META.rerunSeqs.map(s => 'Q'+s).join(', ')}} from previous summary (${{META.rerunFrom}}); recovered: ${{META.recoveredSeqs.length ? META.recoveredSeqs.map(s => 'Q'+s).join(', ') : 'none'}}.`,
+    ruleLegendTitle: 'Rule Code Reference',
     searchPh: 'Search case ID, prompt, or reason...',
     exportJsonl: 'Export runnable cases (.jsonl)',
     colCase: 'Case',
@@ -349,8 +459,22 @@ const I18N = {{
     kpiPass: '决定性通过率（pass / decided）',
     kpiTotal: '用例总数',
     kpiLatency: '耗时（中位数 / P90）',
-    kpiEvidence: '轨迹与写操作证据',
+    kpiEvidence: '已采集轨迹',
+    toolCallsIn: '含工具调用',
     restoresConfirmed: '回滚已二次确认',
+    warningLabel: '提示：',
+    noteLabel: '说明：',
+    ruleOnlyWarn: {rule_only_zh_json},
+    lowSampleWarn: `样本量偏低（已判定 N=${{META.decidedN}} < 20）：请谨慎解读 Wilson 95% 置信区间 [${{META.ciLow.toFixed(1)}}%, ${{META.ciHigh.toFixed(1)}}%]，可使用 --min-pass-lower-bound 设门禁下限。`,
+    unverifiedTitle: `未验证（${{META.unverifiedCnt}} 条用例）— 验收尚未核验完成`,
+    interruptedTitle: '已中断 — 部分结果已安全保存',
+    interruptedDesc: '收到 Ctrl+C 后已跳过剩余用例，并在落盘前完成已触发的 WriteGuard 回滚保护。',
+    repeatLabel: `重复稳定性（k=${{META.repeatK}}）：`,
+    rerunSubsetTitle: '仅重跑子集报告 — 非全量验收结果',
+    rerunSubsetDesc: `当前仅展示从原 ${{META.originalTotal}} 题中重跑的 ${{META.rerunSeqs.map(s => 'Q'+s).join(', ')}}。去掉 --no-merge-rerun 可生成完整合并报告。`,
+    rerunMergedTitle: '已合并重跑报告',
+    rerunMergedDesc: `已用本次结果替换原报告（${{META.rerunFrom}}）中的 ${{META.rerunSeqs.map(s => 'Q'+s).join(', ')}}；转绿恢复：${{META.recoveredSeqs.length ? META.recoveredSeqs.map(s => 'Q'+s).join(', ') : '无'}}。`,
+    ruleLegendTitle: '规则编号速查',
     searchPh: '搜索用例编号、提示词或原因...',
     exportJsonl: '导出可复测用例 (.jsonl)',
     colCase: '用例',
@@ -408,6 +532,17 @@ function fmtVal(v) {{
   if (typeof v === 'object') return JSON.stringify(v);
   return String(v);
 }}
+function ruleTitle(code) {{
+  const entry = RULE_DESCS[String(code || '')];
+  return entry ? (entry[currentLang] || entry.en || '') : '';
+}}
+function renderRuleLegend() {{
+  const grid = document.getElementById('ruleLegendGrid');
+  if (!grid) return;
+  grid.innerHTML = Object.keys(RULE_DESCS).map(code =>
+    `<div class="legend-item"><span class="rule-chip">${{esc(code)}}</span><span>${{esc(ruleTitle(code))}}</span></div>`
+  ).join('');
+}}
 function applyLang() {{
   document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
   document.getElementById('langBtn').textContent = t('toggleBtn');
@@ -416,6 +551,12 @@ function applyLang() {{
     const k = el.getAttribute('data-i18n');
     el.textContent = t(k);
   }});
+  const unvMap = currentLang === 'zh' ? UNVER_ZH : UNVER_EN;
+  document.querySelectorAll('[data-unver-key]').forEach(el => {{
+    const k = el.getAttribute('data-unver-key');
+    el.textContent = unvMap[k] || UNVER_EN[k] || k;
+  }});
+  renderRuleLegend();
   renderPills();
   renderRows();
   if (openSeq !== null) openModal(openSeq);
@@ -455,7 +596,7 @@ function renderRows() {{
       <td class="mono"><b>Q${{r.seq}}</b></td>
       <td>${{esc(r.question)}}</td>
       <td><span class="badge v-${{esc(r.verdict)}}">${{esc(labelOf(r.verdict))}}</span>${{r.unverifiedReason ? `<div class="mono" style="font-size:10px;color:#5b21b6;margin-top:3px">${{esc(r.unverifiedReason)}}</div>` : ''}}</td>
-      <td class="mono">${{esc(r.rule)}} / ${{esc(r.layer)}}</td>
+      <td class="mono" title="${{esc(ruleTitle(r.rule))}}">${{esc(r.rule)}} / ${{esc(r.layer)}}</td>
       <td class="mono">${{Number(r.latencySec||0).toFixed(2)}}s</td>
       <td style="font-size:12px;color:#374151">${{esc(r.reason)}}</td>
     </tr>
@@ -574,7 +715,7 @@ function openModal(seq) {{
     </div>
     <div class="sec sec-pre"><div class="sec-title">${{esc(t('prompt'))}}</div>${{esc(r.question)}}</div>
     <div class="sec sec-pre"><div class="sec-title">${{esc(t('answer'))}}</div>${{renderInlineMd(r.answer || '(empty)')}}</div>
-    <div class="sec sec-pre"><div class="sec-title">${{esc(t('reason'))}} (${{esc(r.rule)}} / ${{esc(r.layer)}})</div>${{esc(r.reason)}}</div>
+    <div class="sec sec-pre"><div class="sec-title" title="${{esc(ruleTitle(r.rule))}}">${{esc(t('reason'))}} (${{esc(r.rule)}} / ${{esc(r.layer)}})</div>${{esc(r.reason)}}</div>
     ${{diffHtml}}${{turnsHtml}}${{toolsHtml}}${{runsHtml}}${{shotHtml}}${{rawHtml}}
   `;
   document.getElementById('modalBg').classList.add('open');

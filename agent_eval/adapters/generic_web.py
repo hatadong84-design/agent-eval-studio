@@ -19,6 +19,32 @@ class AuthSessionExpiredError(RuntimeError):
     """Raised when a configured auth wall URL or selector indicates session expiry."""
 
 
+_SENSITIVE_FRAGMENT_RE = re.compile(r"(?i)(?:^|[&#;])(?:access_token|id_token|refresh_token|token|api_?key|key|code|secret|ticket|auth|session|sid)=")
+
+
+def redact_url(raw_url: str) -> str:
+    """Strip query strings and sensitive fragment parameters before logging URLs."""
+    text = str(raw_url or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except Exception:
+        return "<redacted-url>"
+    base = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    query_part = "?<redacted>" if parsed.query else ""
+    frag_part = ""
+    if parsed.fragment:
+        if "?" in parsed.fragment:
+            route, _fquery = parsed.fragment.split("?", 1)
+            frag_part = "#<redacted>" if _SENSITIVE_FRAGMENT_RE.search(route) else f"#{route}?<redacted>"
+        elif _SENSITIVE_FRAGMENT_RE.search(parsed.fragment):
+            frag_part = "#<redacted>"
+        else:
+            frag_part = f"#{parsed.fragment}"
+    return f"{base}{query_part}{frag_part}"
+
+
 DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
     "login": {
         "username_selector": 'input[name="username"], input[type="text"]',
@@ -131,7 +157,7 @@ class GenericWebAdapter(SiteAdapter):
                 matched = url_pat in cur_url
             if matched:
                 raise AuthSessionExpiredError(
-                    f"auth_session_expired: redirected to login URL ({cur_url})"
+                    f"auth_session_expired: redirected to login URL ({redact_url(cur_url)})"
                 )
         wall_sel = str(login_cfg.get("auth_wall_selector") or "").strip()
         if wall_sel:
@@ -234,33 +260,74 @@ class GenericWebAdapter(SiteAdapter):
     def sse_url_pattern(self) -> str:
         return str(self.profile.get("sse", {}).get("url_pattern") or "/api/chat")
 
+    def _is_ready_visible(self, page: Any, scope: Any, ready_sel: str) -> bool:
+        try:
+            loc = page.locator(ready_sel)
+            if loc.count() > 0 and loc.first.is_visible():
+                return True
+        except Exception:
+            pass
+        if scope is not page:
+            try:
+                sloc = scope.locator(ready_sel)
+                if sloc.count() > 0 and sloc.first.is_visible():
+                    return True
+            except Exception:
+                pass
+        return False
+
     def login(self, page: Any, config: AdapterConfig) -> bool:
         login_cfg = self.profile["login"]
-        page.goto(config.base_url, wait_until="domcontentloaded", timeout=min(config.timeout_ms, 30_000))
-        ready_sel = login_cfg.get("ready_selector", "")
+        deadline_ms = max(1000, int(config.timeout_ms or 20_000))
+        page.goto(config.base_url, wait_until="domcontentloaded", timeout=min(deadline_ms, 30_000))
+        ready_sel = str(login_cfg.get("ready_selector") or "").strip()
         scope = self._chat_scope(page)
-        if ready_sel:
-            if page.locator(ready_sel).count() > 0 and page.locator(ready_sel).first.is_visible():
-                self._check_auth_wall(page)
-                return True
-            if scope is not page and scope.locator(ready_sel).count() > 0 and scope.locator(ready_sel).first.is_visible():
-                self._check_auth_wall(page)
-                return True
 
-        if not (config.login_user or config.login_pass):
+        if ready_sel and self._is_ready_visible(page, scope, ready_sel):
             self._check_auth_wall(page)
+            return True
 
-        if config.login_user and login_cfg.get("username_selector"):
-            page.locator(login_cfg["username_selector"]).first.fill(config.login_user)
-        if config.login_pass and login_cfg.get("password_selector"):
-            page.locator(login_cfg["password_selector"]).first.fill(config.login_pass)
-        if login_cfg.get("submit_selector") and (config.login_user or config.login_pass):
-            page.locator(login_cfg["submit_selector"]).first.click()
-        if ready_sel:
-            if scope is not page:
-                scope.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
-            else:
-                page.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
+        has_creds = bool(config.login_user or config.login_pass)
+        if not has_creds:
+            self._check_auth_wall(page)
+        else:
+            if config.login_user and login_cfg.get("username_selector"):
+                page.locator(login_cfg["username_selector"]).first.fill(config.login_user)
+            if config.login_pass and login_cfg.get("password_selector"):
+                page.locator(login_cfg["password_selector"]).first.fill(config.login_pass)
+            if login_cfg.get("submit_selector"):
+                page.locator(login_cfg["submit_selector"]).first.click()
+
+        if not ready_sel:
+            self._check_auth_wall(page)
+            return True
+
+        # Race auth-wall detection against `ready_selector` up to `config.timeout_ms`
+        # so delayed SPA redirects fail fast instead of stalling on a hardcoded 20s wait.
+        if hasattr(page, "wait_for_timeout"):
+            end_time = time.monotonic() + (deadline_ms / 1000.0)
+            while True:
+                self._check_auth_wall(page)
+                if self._is_ready_visible(page, scope, ready_sel):
+                    self._check_auth_wall(page)
+                    return True
+                remaining_ms = int((end_time - time.monotonic()) * 1000)
+                if remaining_ms <= 0:
+                    break
+                page.wait_for_timeout(min(250, remaining_ms))
+            self._check_auth_wall(page)
+            if self._is_ready_visible(page, scope, ready_sel):
+                self._check_auth_wall(page)
+                return True
+            safe_url = redact_url(str(getattr(page, "url", "") or ""))
+            raise TimeoutError(
+                f"Timed out after {deadline_ms / 1000.0:.1f}s waiting for login.ready_selector "
+                f"({ready_sel!r}) at {safe_url}"
+            )
+
+        # Fallback for minimal unit-test mock pages without wait_for_timeout
+        target_loc = scope.locator(ready_sel).first if scope is not page else page.locator(ready_sel).first
+        target_loc.wait_for(state="visible", timeout=deadline_ms)
         self._check_auth_wall(page)
         return True
 

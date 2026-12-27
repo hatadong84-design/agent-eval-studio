@@ -41,6 +41,7 @@ class ParsedStreamResult:
     sse_delta_count: int = 0
     trace_parse_error: str = ""
     capture_unsupported: str = ""
+    unmapped_tool_events: int = 0
 
     def answer_text(self) -> str:
         return "".join(self.answer_chunks).strip()
@@ -69,6 +70,8 @@ class ParsedStreamResult:
             payload["traceParseError"] = self.trace_parse_error
         if self.capture_unsupported:
             payload["captureUnsupported"] = self.capture_unsupported
+        if self.unmapped_tool_events:
+            payload["unmappedToolEvents"] = self.unmapped_tool_events
         return payload
 
 
@@ -516,6 +519,27 @@ def _parse_json_ndjson(
     return res
 
 
+def _get_by_any_path(
+    data: dict[str, Any],
+    field_spec: str | list[str] | tuple[str, ...] | None,
+) -> tuple[bool, Any]:
+    """Lookup the first non-empty value matching a dot-path string or candidate path list."""
+    if not field_spec:
+        return False, None
+    candidates = [field_spec] if isinstance(field_spec, str) else list(field_spec)
+    for raw_path in candidates:
+        path = str(raw_path or "").strip()
+        if not path:
+            continue
+        found, val = get_by_dot_path(data, path)
+        if found and val is not None and val != "":
+            return True, val
+    return False, None
+
+
+_DEFAULT_TOOL_RESULT_SUBTYPES = frozenset({"tool_result", "tool_output", "function_call_output"})
+
+
 def _parse_custom_sse(
     body: str,
     turn: int,
@@ -524,16 +548,24 @@ def _parse_custom_sse(
     """Declaratively parse custom named SSE streams using `sse.event_mapping`."""
     res = ParsedStreamResult(protocol="custom_sse")
     mapping = event_mapping if isinstance(event_mapping, dict) else {}
-    event_field = str(mapping.get("event_field") or "").strip()
+    event_field = mapping.get("event_field") or ""
     ans_events = {str(x).strip().lower() for x in (mapping.get("answer_events") or []) if str(x).strip()}
     rsn_events = {str(x).strip().lower() for x in (mapping.get("reasoning_events") or []) if str(x).strip()}
     tc_events = {str(x).strip().lower() for x in (mapping.get("tool_call_events") or []) if str(x).strip()}
-    delta_field = str(mapping.get("delta_field") or "delta").strip()
-    tool_name_field = str(mapping.get("tool_name_field") or "name").strip()
-    tool_args_field = str(mapping.get("tool_args_field") or "arguments").strip()
-    tool_id_field = str(mapping.get("tool_id_field") or "id").strip()
-    tool_status_field = str(mapping.get("tool_status_field") or "status").strip()
-    model_field = str(mapping.get("model_field") or "model").strip()
+    delta_field = mapping.get("delta_field") or "delta"
+    tool_name_field = mapping.get("tool_name_field") or "name"
+    tool_args_field = mapping.get("tool_args_field") or "arguments"
+    tool_id_field = mapping.get("tool_id_field") or "id"
+    tool_status_field = mapping.get("tool_status_field") or "status"
+    tool_subtype_field = mapping.get("tool_subtype_field") or ""
+    tool_result_field = mapping.get("tool_result_field") or ""
+    raw_res_subtypes = mapping.get("tool_result_subtypes")
+    tool_result_subtypes = (
+        {str(x).strip().lower() for x in raw_res_subtypes if str(x).strip()}
+        if isinstance(raw_res_subtypes, list)
+        else set(_DEFAULT_TOOL_RESULT_SUBTYPES)
+    )
+    model_field = mapping.get("model_field") or "model"
 
     for ev in iter_raw_sse_events(body):
         raw_ev_name = str(ev.get("event") or "").strip().lower()
@@ -541,13 +573,13 @@ def _parse_custom_sse(
         if not isinstance(data, dict):
             continue
         if not res.model_id and model_field:
-            found_m, m_val = get_by_dot_path(data, model_field)
+            found_m, m_val = _get_by_any_path(data, model_field)
             if found_m and m_val:
                 res.model_id = str(m_val)
 
         ev_name = raw_ev_name
         if event_field:
-            found_ev, ev_val = get_by_dot_path(data, event_field)
+            found_ev, ev_val = _get_by_any_path(data, event_field)
             if found_ev and ev_val is not None:
                 ev_name = str(ev_val).strip().lower()
         elif ev_name in ("", "message"):
@@ -558,26 +590,61 @@ def _parse_custom_sse(
 
         if ev_name in ans_events:
             res.raw_event_count += 1
-            found_d, d_val = get_by_dot_path(data, delta_field)
+            found_d, d_val = _get_by_any_path(data, delta_field)
             if found_d and isinstance(d_val, str) and d_val:
                 res.answer_chunks.append(d_val)
                 res.sse_delta_count += 1
         elif ev_name in rsn_events:
             res.raw_event_count += 1
-            found_r, r_val = get_by_dot_path(data, delta_field)
+            found_r, r_val = _get_by_any_path(data, delta_field)
             if found_r and isinstance(r_val, str) and r_val:
                 res.reasoning_chunks.append(r_val)
         elif ev_name in tc_events:
             res.raw_event_count += 1
-            found_n, n_val = get_by_dot_path(data, tool_name_field)
-            found_a, a_val = get_by_dot_path(data, tool_args_field)
-            found_id, id_val = get_by_dot_path(data, tool_id_field)
-            found_st, st_val = get_by_dot_path(data, tool_status_field)
+            subtype = ""
+            if tool_subtype_field:
+                found_sub, sub_val = _get_by_any_path(data, tool_subtype_field)
+                if found_sub and sub_val is not None:
+                    subtype = str(sub_val).strip().lower()
+
+            found_n, n_val = _get_by_any_path(data, tool_name_field)
+            found_id, id_val = _get_by_any_path(data, tool_id_field)
+            found_st, st_val = _get_by_any_path(data, tool_status_field)
+
+            if subtype and subtype in tool_result_subtypes:
+                found_res, r_out = _get_by_any_path(data, tool_result_field) if tool_result_field else (False, None)
+                summary_txt = ""
+                if found_res and r_out is not None:
+                    summary_txt = (
+                        r_out if isinstance(r_out, str) else json.dumps(r_out, ensure_ascii=False)
+                    )[:240]
+                matched_call: dict[str, Any] | None = None
+                if found_id and id_val:
+                    cid = str(id_val)
+                    matched_call = next((c for c in reversed(res.tool_calls) if c.get("callId") == cid), None)
+                if matched_call is None and found_n and n_val:
+                    cname = str(n_val).strip()
+                    matched_call = next((c for c in reversed(res.tool_calls) if c.get("name") == cname), None)
+                if matched_call is not None:
+                    if summary_txt:
+                        matched_call["resultSummary"] = summary_txt
+                    if found_st and st_val:
+                        matched_call["status"] = str(st_val)
+                continue
+
+            tool_name = str(n_val).strip() if found_n and n_val is not None else ""
+            if not tool_name:
+                # Fail closed: never fabricate a fake "tool" entry from unmapped payloads.
+                res.capture_unsupported = "custom_sse_unmapped_tool_payload"
+                res.unmapped_tool_events += 1
+                continue
+
+            found_a, a_val = _get_by_any_path(data, tool_args_field)
             res.tool_calls.append(
                 {
                     "turn": turn,
                     "callId": str(id_val if found_id and id_val else f"tc_{len(res.tool_calls) + 1}"),
-                    "name": str(n_val if found_n and n_val else "tool"),
+                    "name": tool_name,
                     "arguments": _finalize_tool_args(a_val if found_a and a_val is not None else {}),
                     "status": str(st_val if found_st and st_val else "ok"),
                 }

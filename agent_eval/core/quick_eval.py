@@ -17,7 +17,7 @@ from typing import Any, Callable
 import yaml
 
 from agent_eval.adapters import AdapterConfig, create_adapter
-from agent_eval.core.judge import evaluate_run_rule
+from agent_eval.core.judge import evaluate_run_rule, validate_assertion_spec
 from agent_eval.core.llm_judge import (
     _call_llm_rubric_judge,
     resolve_judge_mode,
@@ -42,6 +42,7 @@ __all__ = [
     "percentile",
     "aggregate_repeat_rows",
     "summarize_eval_results",
+    "merge_rerun_summary",
     "render_html_report",
     "run_quick_eval",
 ]
@@ -80,6 +81,23 @@ def resolve_bundled_dataset_path(filename: str, *, repo_root: Path | None = None
     return fallback
 
 
+def _validate_case_assertions(case: dict[str, Any], *, case_label: str) -> None:
+    top_asserts = case.get("assertions")
+    if isinstance(top_asserts, list):
+        for spec in top_asserts:
+            validate_assertion_spec(spec, case_label=case_label)
+    fact_spec = case.get("factSpec")
+    if isinstance(fact_spec, dict) and isinstance(fact_spec.get("assertions"), list):
+        for spec in fact_spec["assertions"]:
+            validate_assertion_spec(spec, case_label=case_label)
+    turns = case.get("turns")
+    if isinstance(turns, list):
+        for t_idx, t in enumerate(turns, start=1):
+            if isinstance(t, dict) and isinstance(t.get("assertions"), list):
+                for spec in t["assertions"]:
+                    validate_assertion_spec(spec, case_label=f"{case_label} T{t_idx}")
+
+
 def _parse_dataset_text(raw: str, *, suffix: str, source_name: str) -> list[dict[str, Any]]:
     if suffix == ".jsonl":
         items: list[dict[str, Any]] = []
@@ -91,15 +109,18 @@ def _parse_dataset_text(raw: str, *, suffix: str, source_name: str) -> list[dict
             if not isinstance(obj, dict):
                 raise ValueError(f"Line {idx} in {source_name} must be a JSON object")
             items.append(obj)
-        return items
-
-    if suffix in (".yaml", ".yml", ".json"):
+    elif suffix in (".yaml", ".yml", ".json"):
         parsed = yaml.safe_load(raw) if suffix in (".yaml", ".yml") else json.loads(raw)
         if not isinstance(parsed, list):
             raise ValueError(f"Root of {source_name} must be a list of case objects")
-        return [x for x in parsed if isinstance(x, dict)]
+        items = [x for x in parsed if isinstance(x, dict)]
+    else:
+        raise ValueError(f"Unsupported dataset extension '{suffix}'. Use .jsonl, .yaml, .yml, or .json")
 
-    raise ValueError(f"Unsupported dataset extension '{suffix}'. Use .jsonl, .yaml, .yml, or .json")
+    for idx, case in enumerate(items, start=1):
+        seq = case.get("seq") or idx
+        _validate_case_assertions(case, case_label=f"Q{seq}")
+    return items
 
 
 def resolve_preset_path(preset_spec: str | Path) -> Path:
@@ -414,12 +435,16 @@ def summarize_eval_results(
     restore_confirmed_cnt = sum(
         1 for r in results if isinstance(r.get("restore"), dict) and r["restore"].get("restoreStatus") == "confirmed"
     )
+    tool_call_case_count = sum(
+        1 for r in results if isinstance(r.get("trace"), dict) and bool(r["trace"].get("toolCalls"))
+    )
     trace_count = sum(
         1
         for r in results
         if isinstance(r.get("trace"), dict)
         and (
-            r["trace"].get("toolCalls")
+            r["trace"].get("evidence") == "trace"
+            or r["trace"].get("toolCalls")
             or r["trace"].get("retrievalContexts")
             or int(r["trace"].get("sseDeltaCount") or 0) > 0
         )
@@ -458,6 +483,7 @@ def summarize_eval_results(
         "medianSec": round(statistics.median(latencies), 3) if latencies else 0.0,
         "p90Sec": percentile(latencies, 90),
         "traceCount": trace_count,
+        "toolCallCaseCount": tool_call_case_count,
         "results": results,
     }
     has_repeat = repeat_k > 1 or any("passAllK" in r for r in results)
@@ -559,6 +585,61 @@ def filter_cases_by_seqs(cases: list[dict[str, Any]], selected_seqs: set[int] | 
     return [c for seq, c in indexed if seq in want]
 
 
+def merge_rerun_summary(
+    prev_summary: dict[str, Any],
+    rerun_summary: dict[str, Any],
+    *,
+    rerun_from: str,
+) -> dict[str, Any]:
+    """Merge rerun case results back into `prev_summary` by `seq` and recompute all metrics."""
+    prev_results = list(prev_summary.get("results") or [])
+    rerun_results = list(rerun_summary.get("results") or [])
+    rerun_by_seq: dict[int, dict[str, Any]] = {}
+    for row in rerun_results:
+        if isinstance(row, dict) and row.get("seq") is not None:
+            rerun_by_seq[int(row["seq"])] = row
+
+    merged_results: list[dict[str, Any]] = []
+    seen_seqs: set[int] = set()
+    recovered_seqs: list[int] = []
+    for row in prev_results:
+        if not isinstance(row, dict):
+            continue
+        seq_val = int(row.get("seq")) if row.get("seq") is not None else -1
+        if seq_val in rerun_by_seq:
+            new_row = rerun_by_seq[seq_val]
+            if row.get("verdict") in ("fail", "unverified", "blocked_by_env", "review") and new_row.get("verdict") == "pass":
+                recovered_seqs.append(seq_val)
+            merged_results.append(new_row)
+            seen_seqs.add(seq_val)
+        else:
+            merged_results.append(row)
+    for seq_val, new_row in sorted(rerun_by_seq.items()):
+        if seq_val not in seen_seqs:
+            merged_results.append(new_row)
+
+    merged = summarize_eval_results(
+        merged_results,
+        title=str(prev_summary.get("title") or rerun_summary.get("title") or "Agent Eval Studio · Acceptance Report"),
+        dataset=str(prev_summary.get("dataset") or rerun_summary.get("dataset") or ""),
+        adapter=str(rerun_summary.get("adapter") or prev_summary.get("adapter") or "mock"),
+        model=str(rerun_summary.get("model") or prev_summary.get("model") or ""),
+        judge_mode=str(rerun_summary.get("judgeMode") or prev_summary.get("judgeMode") or "rule"),
+        demo_sample=bool(rerun_summary.get("demoSample", prev_summary.get("demoSample", False))),
+        repeat_k=max(int(prev_summary.get("repeatK") or 1), int(rerun_summary.get("repeatK") or 1)),
+        interrupted=bool(rerun_summary.get("interrupted", False)),
+    )
+    merged["rerunInfo"] = {
+        "merged": True,
+        "rerunSubset": False,
+        "rerunFrom": str(rerun_from),
+        "rerunSeqs": sorted(rerun_by_seq.keys()),
+        "originalTotal": len(prev_results),
+        "recoveredSeqs": sorted(recovered_seqs),
+    }
+    return merged
+
+
 def run_quick_eval(
     *,
     dataset_path: str | Path,
@@ -586,6 +667,7 @@ def run_quick_eval(
     judge_api_key_env: str = "JUDGE_API_KEY",
     base_dir: Path | None = None,
     quiet: bool = False,
+    verbose: bool = False,
     progress_cb: Callable[[str], None] | None = None,
     adapter_extra: dict[str, Any] | None = None,
     case_seqs: set[int] | list[int] | None = None,
@@ -976,7 +1058,7 @@ def run_quick_eval(
         msg = f"[{case_idx}/{total_cases}{rep_tag}] Q{seq} {row.get('verdict')} ({float(row.get('latencySec') or 0.0):.2f}s)"
         if progress_cb is not None:
             progress_cb(msg)
-        elif not quiet:
+        elif not quiet and (verbose or (hasattr(sys.stderr, "isatty") and sys.stderr.isatty())):
             print(msg, file=sys.stderr, flush=True)
 
     def _run_case_with_repeat(case: dict[str, Any], case_idx: int, seq: int, page_obj: Any, *, take_shot: bool) -> dict[str, Any]:

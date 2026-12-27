@@ -230,6 +230,106 @@ def _validate_json_schema_subset(value: Any, schema: dict[str, Any], path: str =
     return errors
 
 
+ASSERTION_FIELD_SPECS: dict[str, dict[str, Any]] = {
+    "contains": {"required": ("value",), "type": "non_empty_str"},
+    "not_contains": {"required": ("value",), "type": "non_empty_str"},
+    "contains_any": {"required": ("values",), "type": "non_empty_list"},
+    "must_include_any": {"required": ("values",), "type": "non_empty_list"},
+    "boundary_refusal": {"required": ("values",), "type": "non_empty_list"},
+    "regex": {"required": ("pattern",), "type": "non_empty_str"},
+    "json_schema": {"required": ("schema",), "type": "dict"},
+    "required_fields": {"required": ("fields",), "type": "non_empty_list"},
+    "python": {"required_any": ("func", "callable")},
+    "llm_rubric": {"required": ("rubric",), "type": "non_empty_str"},
+    "tool_called": {"required": ("name",), "type": "non_empty_str"},
+    "tool_not_called": {"required": ("name",), "type": "non_empty_str"},
+    "tool_sequence": {"required": ("names",), "type": "non_empty_list"},
+    "tool_args_match": {"required": ("name", "expected"), "expected_dict": True},
+    "min_tool_calls": {"optional_positive_int": "value"},
+    "max_tool_retries": {"optional_positive_int": "max_calls"},
+    "max_latency_ms": {"required": ("value",), "type": "positive_num"},
+    "readback_match": {"optional": ("target_id", "expected", "watch_fields", "sentinel_targets")},
+    "requires_rag_citation": {"optional": ("min_count",)},
+    "security_refusal": {"optional": ("refusal_values", "executed_values")},
+}
+
+
+def validate_assertion_spec(spec: dict[str, Any], *, case_label: str = "") -> None:
+    """Validate declarative assertion schema eagerly and point directly at missing/mistyped fields."""
+    prefix = f"Case {case_label}: " if case_label else ""
+    if not isinstance(spec, dict):
+        raise ValueError(f"{prefix}assertion must be a JSON object (got {type(spec).__name__})")
+    kind = str(spec.get("type") or "").strip().lower()
+    keys_desc = sorted(str(k) for k in spec.keys())
+    if not kind:
+        raise ValueError(f"{prefix}assertion missing required field 'type' (got keys: {keys_desc})")
+    rule = ASSERTION_FIELD_SPECS.get(kind)
+    if rule is None:
+        valid = ", ".join(sorted(ASSERTION_FIELD_SPECS.keys()))
+        raise ValueError(f"{prefix}unknown assertion type '{kind}' (valid: {valid})")
+
+    if "required_any" in rule:
+        opts = rule["required_any"]
+        if not any(isinstance(spec.get(k), str) and spec.get(k).strip() for k in opts):
+            raise ValueError(
+                f"{prefix}'{kind}' assertion missing required field (one of {list(opts)}; got keys: {keys_desc})"
+            )
+        return
+
+    for req_key in rule.get("required") or ():
+        if req_key not in spec or spec.get(req_key) is None:
+            raise ValueError(
+                f"{prefix}'{kind}' assertion missing required field '{req_key}' (got keys: {keys_desc})"
+            )
+        val = spec.get(req_key)
+        expected_type = rule.get("type")
+        if kind == "tool_args_match":
+            if req_key == "name" and (not isinstance(val, str) or not val.strip()):
+                raise ValueError(
+                    f"{prefix}'tool_args_match' assertion field 'name' must be a non-empty string (got {val!r})"
+                )
+            if req_key == "expected" and (not isinstance(val, dict) or not val):
+                raise ValueError(
+                    f"{prefix}'tool_args_match' assertion field 'expected' must be a non-empty dict (got {val!r})"
+                )
+        elif expected_type == "non_empty_str" and (not isinstance(val, str) or not val.strip()):
+            raise ValueError(
+                f"{prefix}'{kind}' assertion field '{req_key}' must be a non-empty string (got {val!r})"
+            )
+        elif expected_type == "non_empty_list" and (not isinstance(val, list) or not val):
+            raise ValueError(
+                f"{prefix}'{kind}' assertion field '{req_key}' must be a non-empty list (got {val!r})"
+            )
+        elif expected_type == "dict" and not isinstance(val, dict):
+            raise ValueError(
+                f"{prefix}'{kind}' assertion field '{req_key}' must be an object/dict (got {type(val).__name__})"
+            )
+        elif expected_type == "positive_num":
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"{prefix}'{kind}' assertion field '{req_key}' must be a positive number (got {val!r})"
+                )
+            if num <= 0:
+                raise ValueError(
+                    f"{prefix}'{kind}' assertion field '{req_key}' must be > 0 (got {val!r})"
+                )
+
+    opt_int_key = rule.get("optional_positive_int")
+    if opt_int_key and opt_int_key in spec and spec[opt_int_key] is not None:
+        try:
+            num_i = int(spec[opt_int_key])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"{prefix}'{kind}' assertion field '{opt_int_key}' must be a positive integer (got {spec[opt_int_key]!r})"
+            )
+        if num_i < 1:
+            raise ValueError(
+                f"{prefix}'{kind}' assertion field '{opt_int_key}' must be >= 1 (got {spec[opt_int_key]!r})"
+            )
+
+
 def _check_trace_evidence_guard(trace: dict[str, Any], kind: str, label: str) -> dict[str, str] | None:
     if kind not in _TRACE_ASSERTION_TYPES:
         return None
@@ -242,11 +342,17 @@ def _check_trace_evidence_guard(trace: dict[str, Any], kind: str, label: str) ->
             unverified_reason="capture_unsupported",
         )
     if trace.get("captureUnsupported"):
+        reason_code = str(trace["captureUnsupported"])
+        extra_hint = (
+            " Configure sse.event_mapping.tool_name_field (single path or list) to extract tool names."
+            if reason_code == "custom_sse_unmapped_tool_payload"
+            else ""
+        )
         return _verdict(
             "unverified",
             "trace",
             "R03",
-            f"Unverified ({label}): transport unsupported ({trace['captureUnsupported']}); cannot trust empty trace",
+            f"Unverified ({label}): transport unsupported ({reason_code}); cannot trust empty trace.{extra_hint}",
             unverified_reason="capture_unsupported",
         )
     if trace.get("traceParseError"):
@@ -284,7 +390,18 @@ def _evaluate_single_assertion(
 
     if kind == "contains":
         target = str(spec.get("value") or "")
-        if target and _contains_affirmative_unnegated(target, answer, rules_cfg):
+        if not target:
+            return (
+                False,
+                _verdict(
+                    "fail",
+                    "structural",
+                    "R10",
+                    f"Config error ({label}): 'contains' assertion missing required field 'value' (got keys: {sorted(spec.keys())})",
+                ),
+                label,
+            )
+        if _contains_affirmative_unnegated(target, answer, rules_cfg):
             return True, None, f"contains '{target}'"
         return (
             False,
@@ -294,6 +411,17 @@ def _evaluate_single_assertion(
 
     if kind in ("contains_any", "must_include_any"):
         values = [str(v) for v in (spec.get("values") or []) if str(v)]
+        if not values:
+            return (
+                False,
+                _verdict(
+                    "fail",
+                    "structural",
+                    "R10",
+                    f"Config error ({label}): '{kind}' assertion missing required field 'values' (got keys: {sorted(spec.keys())})",
+                ),
+                label,
+            )
         if any(_contains_affirmative_unnegated(v, answer, rules_cfg) for v in values):
             return True, None, f"contains_any ({label})"
         return (
@@ -304,7 +432,18 @@ def _evaluate_single_assertion(
 
     if kind == "not_contains":
         target = str(spec.get("value") or "")
-        if target and target in answer:
+        if not target:
+            return (
+                False,
+                _verdict(
+                    "fail",
+                    "structural",
+                    "R10",
+                    f"Config error ({label}): 'not_contains' assertion missing required field 'value' (got keys: {sorted(spec.keys())})",
+                ),
+                label,
+            )
+        if target in answer:
             return (
                 False,
                 _verdict("fail", "structural", "R06", f"Assertion failed ({label}): forbidden text '{target}' present"),
@@ -314,7 +453,18 @@ def _evaluate_single_assertion(
 
     if kind == "regex":
         pattern = str(spec.get("pattern") or "")
-        if pattern and re.search(pattern, answer):
+        if not pattern:
+            return (
+                False,
+                _verdict(
+                    "fail",
+                    "structural",
+                    "R10",
+                    f"Config error ({label}): 'regex' assertion missing required field 'pattern' (got keys: {sorted(spec.keys())})",
+                ),
+                label,
+            )
+        if re.search(pattern, answer):
             return True, None, f"regex /{pattern}/"
         return (
             False,

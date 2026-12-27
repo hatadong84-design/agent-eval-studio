@@ -59,6 +59,22 @@ def discover_default_config(cwd: Path | None = None) -> Path | None:
     return candidate.resolve() if candidate.is_file() else None
 
 
+def find_unresolved_env_vars(obj: Any, prefix: str = "") -> list[tuple[str, str]]:
+    """Recursively locate unresolved `${ENV_VAR}` placeholders in nested config objects."""
+    found: list[tuple[str, str]] = []
+    if isinstance(obj, str):
+        for var in ENV_VAR_RE.findall(obj):
+            found.append((prefix or "<root>", var))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            found.extend(find_unresolved_env_vars(item, f"{prefix}[{idx}]"))
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            path = f"{prefix}.{k}" if prefix else str(k)
+            found.extend(find_unresolved_env_vars(v, path))
+    return found
+
+
 def expand_env_vars(value: Any, *, env: dict[str, str] | None = None, strict: bool = False) -> Any:
     """Recursively expand `${VAR}` placeholders in strings, lists, and dicts."""
     environ = env if env is not None else os.environ

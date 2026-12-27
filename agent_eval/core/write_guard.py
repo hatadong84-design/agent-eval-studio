@@ -456,18 +456,41 @@ def execute_with_write_guard(
                 except Exception:
                     safety_read_failed = True
 
-            mutated = bool(
-                (check_snap is not None and diff_states(before_snap, check_snap, watch_fields))
-                or infer_write_attempted(trace)
-            )
-            if not mutated and not readback_err and not safety_read_failed:
-                guard_res.restore_info = {
-                    "restoreStatus": "skipped",
-                    "restoreReason": "no_write_observed",
-                    "before": before_snap,
-                    "after": check_snap,
-                    "attempts": 0,
-                }
+            state_changed = bool(check_snap is not None and diff_states(before_snap, check_snap, watch_fields))
+            write_attempted = infer_write_attempted(trace)
+            if not state_changed and not readback_err and not safety_read_failed:
+                if write_attempted:
+                    # Run a defensive restore to catch any unmonitored-field side effects,
+                    # but do not inflate `restoreStatus: confirmed` when no watched state changed.
+                    def_res = _restore_with_verify(
+                        hook=hook,
+                        target_id=target_id,
+                        before_raw=before_raw,
+                        before_snap=before_snap,
+                        after_snap=check_snap,
+                        watch_fields=watch_fields,
+                        max_retries=max_restore_retries,
+                    )
+                    if def_res.get("restoreStatus") != "confirmed":
+                        guard_res.restore_info = def_res
+                        guard_res.unverified_reason = "write_restore_unconfirmed"
+                    else:
+                        guard_res.restore_info = {
+                            "restoreStatus": "skipped",
+                            "restoreReason": "no_write_observed",
+                            "defensiveRestoreVerified": True,
+                            "before": before_snap,
+                            "after": check_snap,
+                            "attempts": def_res.get("attempts", 1),
+                        }
+                else:
+                    guard_res.restore_info = {
+                        "restoreStatus": "skipped",
+                        "restoreReason": "no_write_observed",
+                        "before": before_snap,
+                        "after": check_snap,
+                        "attempts": 0,
+                    }
             else:
                 guard_res.restore_info = _restore_with_verify(
                     hook=hook,

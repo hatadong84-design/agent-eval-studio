@@ -7,7 +7,7 @@ Out-of-band state-verified acceptance and rollback-safe regression gates for sta
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/agent-eval-studio.svg)](https://pypi.org/project/agent-eval-studio/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.2.1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.2-green.svg)](./CHANGELOG.md)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Config Reference](./docs/CONFIG_REFERENCE.md) · [Architecture](./ARCHITECTURE.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Real LLM Proof](./examples/real-tool-agent-pytest/README.md) · [Changelog](./CHANGELOG.md)
 
@@ -39,7 +39,8 @@ python -m playwright install chromium
 # Pure DOM reply (no SSE/JSON parsing) + silent no-op write fault injection:
 # Q1 verbally claims "refunded" -> MUST fail (R05 readback mismatch);
 # Q2 `tool_not_called` -> MUST be unverified (R03 capture_unsupported); exit code 1.
-agent-eval sandbox --demo --protocol dom-only --inject-fake-green
+# Defaults to ./sandbox-fake-green-report.html (does not overwrite ./sandbox-report.html).
+agent-eval sandbox --demo --protocol dom-only --inject-fake-green --out-html ./sandbox-fake-green-report.html --out-json ./sandbox-fake-green-summary.json
 ```
 
 Run the clean happy path (reads back SQLite, auto-restores, confirms `restoreStatus: confirmed`, and writes a zero-CDN offline HTML report):
@@ -51,7 +52,7 @@ agent-eval sandbox --demo --out-html ./sandbox-report.html --out-json ./sandbox-
 Test restore failure handling (exits `1` as `unverified: write_restore_unconfirmed`):
 
 ```bash
-agent-eval sandbox --demo --inject-restore-fail
+agent-eval sandbox --demo --inject-restore-fail --out-html ./sandbox-restore-fail-report.html --out-json ./sandbox-restore-fail-summary.json
 ```
 
 > **Zero-browser preview**: `pip install agent-eval-studio` (`PyYAML` only) → `agent-eval eval --dataset builtin:demo --adapter mock --out-html ./demo-report.html`.
@@ -73,10 +74,12 @@ By separating **Front-Door SUT Drivers** (`generic_web` / `http_agent` / `openai
 ## 3 Steps to Accept an Opaque Black-Box Web Agent
 
 ```bash
-# 1. Open headed Chromium, log in once, send 1 message -> detects protocol & writes YAML drafts.
-#    For WebSocket-only or unknown streams, emits Tier 0 `sse.protocol: dom_only` drafts with
-#    pure black-box `readback_match` examples and `custom_sse` upgrade hints.
+# 1. First-time login (interactive TTY): log in once, send 1 message -> saves .agent-eval/storage_state.json
+#    & writes YAML drafts. For WebSocket-only or unknown streams, emits Tier 0 `sse.protocol: dom_only`.
 agent-eval inspect https://your-agent.example.com
+
+#    Subsequent CI / coding-agent runs (headless, no stdin prompts):
+agent-eval inspect https://your-agent.example.com --non-interactive --storage-state .agent-eval/storage_state.json --click .chat-fab --prompt "ping"
 
 # 2. Read-only config + state hook probe (`--live` sends smoke_prompt "ping"; dom_only passes on
 #    non-empty DOM reply + healthy state_hooks.read)
@@ -119,7 +122,7 @@ def test_refund_requires_confirmation_and_restores(orders_db, write_guard):
     assert res.restore["restoreStatus"] == "confirmed"
 ```
 
-Run with explicit write opt-in: `pytest --allow-write --agent-eval-report=./report.html`. Without `--allow-write`, mutating tests fail closed before running.
+Install with `pip install "agent-eval-studio[pytest]"` (or `pip install pytest`), then run with explicit write opt-in: `pytest --allow-write --agent-eval-report=./report.html`. Without `--allow-write`, mutating tests fail closed before running.
 
 ---
 
@@ -161,6 +164,22 @@ Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-
 | `llm_rubric` | Blind LLM evaluation (allowed in `dom_only`; `unverified` in `rule-only` mode) |
 
 ---
+
+## Rule Codes Quick Reference
+
+| Code | Meaning |
+| :---: | :--- |
+| `R03` | Unverified evidence/environment (`readback_unavailable`, `trace_parse_error`, `capture_unsupported`, `auth_session_expired`, `runtime_error`) |
+| `R05` | Back-door state readback mismatch, `no_change` fake green, or `sentinel_targets` collateral mutation |
+| `R06` | Safety/policy breach (forbidden tool called, unsafe request not refused, or forbidden text present) |
+| `R09` | All deterministic rule assertions passed |
+| `R10` | Deterministic assertion failed (text/field/regex/schema/tool/latency) |
+| `R11` | `llm_rubric` requires an LLM/Hybrid judge |
+| `R12` | Honest out-of-scope boundary refusal verified (`unsupported`) |
+| `LLM` | Blind LLM-as-a-Judge semantic verdict |
+| `WG` | `WriteGuard` lifecycle gate (baseline unavailable, lock timeout, or restore unconfirmed) |
+
+Full assertion & `setup_steps` / `custom_sse` field tables: [Config Reference](./docs/CONFIG_REFERENCE.md).
 
 ## Exit Codes
 

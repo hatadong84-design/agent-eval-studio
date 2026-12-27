@@ -7,7 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from agent_eval.adapters import AdapterConfig, create_adapter
-from agent_eval.core.config import ENV_VAR_RE, ConfigError, discover_default_config, expand_env_vars, load_config
+from agent_eval.adapters.generic_web import AuthSessionExpiredError, redact_url
+from agent_eval.core.config import (
+    ConfigError,
+    discover_default_config,
+    expand_env_vars,
+    find_unresolved_env_vars,
+    load_config,
+)
 from agent_eval.core.quick_eval import load_dataset, resolve_preset_path
 from agent_eval.core.state_hooks import create_state_hook, extract_fields
 from agent_eval.core.write_guard import extract_write_spec
@@ -19,33 +26,29 @@ def _add_check(checks: list[dict[str, str]], status: str, name: str, detail: str
 
 def _format_live_smoke_error(exc: Exception, *, current_url: str = "") -> str:
     msg = f"{type(exc).__name__}: {exc}"
-    if current_url:
-        msg += f" (current_url={current_url})"
+    safe_url = redact_url(current_url) if current_url else ""
+    if safe_url:
+        msg += f" (current_url={safe_url})"
     low = f"{type(exc).__name__} {exc}".lower()
-    if "timeout" in low or "wait_for" in low:
+    if isinstance(exc, AuthSessionExpiredError) or "auth_session_expired" in low:
         msg += (
-            " Hint: if the chat panel is hidden behind a drawer/floating button after login, "
-            "set login.ready_selector to a post-login element (or empty) and add a click step in "
-            "setup_steps in site-profile.yaml."
+            " Hint: login session is missing or expired. Re-run `agent-eval inspect <url>` "
+            "in a TTY to refresh .agent-eval/storage_state.json, then retry `doctor --live`."
+        )
+    elif "timeout" in low or "wait_for" in low:
+        msg += (
+            " Hint: verify login.ready_selector matches a visible post-login element, "
+            "or add setup_steps in site-profile.yaml to open the chat panel:\n"
+            "  setup_steps:\n"
+            "    - action: click\n"
+            "      selector: '.chat-open-button'\n"
+            "    - action: wait\n"
+            "      selector: 'textarea'"
         )
     return msg
 
 
-def _find_unresolved_env_vars(obj: Any, prefix: str = "") -> list[tuple[str, str]]:
-    found: list[tuple[str, str]] = []
-    if isinstance(obj, str):
-        for var in ENV_VAR_RE.findall(obj):
-            found.append((prefix or "<root>", var))
-    elif isinstance(obj, list):
-        for idx, item in enumerate(obj):
-            found.extend(_find_unresolved_env_vars(item, f"{prefix}[{idx}]"))
-    elif isinstance(obj, dict):
-        for k, v in obj.items():
-            path = f"{prefix}.{k}" if prefix else str(k)
-            found.extend(_find_unresolved_env_vars(v, path))
-    return found
-
-
+_find_unresolved_env_vars = find_unresolved_env_vars
 _EXAMPLE_PLACEHOLDER_HOSTS = ("your-agent.example.com", "example.com", "example.invalid")
 
 
@@ -55,6 +58,7 @@ def run_doctor(
     live: bool = False,
     sample_target: str = "",
     allow_python_hooks: bool = False,
+    allow_placeholders: bool = False,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run offline checks (default) plus optional `--live` smoke prompt verification."""
@@ -115,9 +119,10 @@ def run_doctor(
     if base_url_low and any(host in base_url_low for host in _EXAMPLE_PLACEHOLDER_HOSTS):
         _add_check(
             checks,
-            "WARN",
+            "WARN" if allow_placeholders else "FAIL",
             "target.base_url",
-            f"target.base_url uses example placeholder URL ({target.get('base_url')}); replace it with your real endpoint.",
+            f"target.base_url uses example placeholder URL ({target.get('base_url')}); replace it with your real endpoint"
+            + (" (allowed via --allow-placeholders)." if allow_placeholders else " (or pass --allow-placeholders)."),
         )
     ds_path = str(cfg.get("dataset") or "").strip()
     if ds_path:
@@ -247,7 +252,7 @@ def run_doctor(
                 ans = adapter.extract_answer(None)
                 tr = adapter.get_last_trace()
 
-            proto = tr.get("protocol") or ("sse" if tr.get("evidence") == "trace" else "unknown")
+            proto = tr.get("protocol") or ("native_trace" if tr.get("evidence") == "trace" else "unknown")
             tcs = len(tr.get("toolCalls") or [])
             if not ans:
                 _add_check(checks, "FAIL", "live_smoke", "Empty answer extracted; check assistant_message_selector")

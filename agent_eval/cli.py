@@ -19,6 +19,7 @@ from agent_eval import __version__
 from agent_eval.core.config import (
     ConfigError,
     discover_default_config,
+    find_unresolved_env_vars,
     load_config,
     load_dotenv_if_present,
     parse_fail_on,
@@ -27,14 +28,36 @@ from agent_eval.core.diff_report import render_diff_markdown, run_diff_files
 from agent_eval.core.doctor import run_doctor
 from agent_eval.core.hook_loader import PythonHookDisallowedError
 from agent_eval.core.init_templates import VALID_INIT_TEMPLATES, scaffold_project
+from agent_eval.core.llm_judge import resolve_judge_mode
 from agent_eval.core.messages import EXIT_CONFIG_OR_SAFETY_ERROR, EXIT_GATE_FAILED, EXIT_OK
 from agent_eval.core.quick_eval import (
     PlaywrightMissingError,
     extract_failed_case_seqs,
+    merge_rerun_summary,
     parse_case_selector,
+    render_html_report,
     run_quick_eval,
 )
 from agent_eval.core.write_guard import WritePermissionError
+
+
+def _resolve_sandbox_outputs(
+    out_html: str,
+    out_json: str,
+    *,
+    inject_fake_green: bool,
+    inject_restore_fail: bool,
+) -> tuple[str, str]:
+    if inject_fake_green:
+        prefix = "sandbox-fake-green"
+    elif inject_restore_fail:
+        prefix = "sandbox-restore-fail"
+    else:
+        prefix = "sandbox"
+    return (
+        out_html or f"./{prefix}-report.html",
+        out_json or (f"./{prefix}-summary.json"),
+    )
 
 PKG_DIR = Path(__file__).resolve().parent
 
@@ -93,11 +116,16 @@ def main() -> int:
     p_init.add_argument("--force", action="store_true", help="Overwrite existing files after creating *.bak backups")
 
     # --- inspect ---
-    p_ins = sub.add_parser("inspect", help="Interactive browser probe: capture protocol, raw fixture & YAML draft")
+    p_ins = sub.add_parser("inspect", help="Browser probe: capture protocol, raw fixture & YAML draft")
     p_ins.add_argument("url", help="Target Web Agent URL")
     p_ins.add_argument("--out-dir", default=".", help="Output directory for inspect-report.json and YAML drafts")
     p_ins.add_argument("--no-storage-state", action="store_true")
     p_ins.add_argument("--force", action="store_true", help="Overwrite existing draft files after creating *.bak backups")
+    p_ins.add_argument("--non-interactive", action="store_true", help="Run headless automated inspection without stdin prompts")
+    p_ins.add_argument("--storage-state", dest="storage_state", default="", help="Existing Playwright storage_state.json for --non-interactive")
+    p_ins.add_argument("--click", action="append", default=[], help="CSS selector to click before typing (repeatable; writes setup_steps)")
+    p_ins.add_argument("--prompt", default="Hello", help="Single read-only prompt sent in --non-interactive mode")
+    p_ins.add_argument("--timeout", type=int, default=30, help="Per-step wait timeout in seconds for --non-interactive")
 
     # --- doctor ---
     p_doc = sub.add_parser("doctor", help="Read-only config, env, state_hooks & optional --live smoke check")
@@ -105,6 +133,7 @@ def main() -> int:
     p_doc.add_argument("--live", action="store_true", help="Send doctor.smoke_prompt (default 'ping') to verify selector & protocol")
     p_doc.add_argument("--sample-target", default="", help="Target ID for read-only state_hooks.read() probe")
     p_doc.add_argument("--allow-python-hooks", action="store_true")
+    p_doc.add_argument("--allow-placeholders", action="store_true", help="Downgrade example placeholder target.base_url from FAIL to WARN")
     p_doc.add_argument("--json", action="store_true")
 
     # --- eval ---
@@ -125,8 +154,10 @@ def main() -> int:
     p_eval.add_argument("--allow-python-hooks", action="store_true", help="Trust and execute local Python hooks")
     p_eval.add_argument("--no-screenshots", action="store_true", help="Disable inline Base64 browser screenshots")
     p_eval.add_argument("--cases", default="", help="Run only selected case IDs (e.g. 1,3,5-8 or Q1,Q3)")
-    p_eval.add_argument("--rerun-failed", dest="rerun_failed", default="", help="Rerun only fail/unverified cases from a previous summary JSON")
+    p_eval.add_argument("--rerun-failed", dest="rerun_failed", default="", help="Rerun only fail/unverified cases from a previous summary JSON (merges by default)")
+    p_eval.add_argument("--no-merge-rerun", action="store_true", help="Keep --rerun-failed output as a subset instead of merging into the previous summary")
     p_eval.add_argument("--quiet", action="store_true", help="Suppress per-case progress lines on stderr")
+    p_eval.add_argument("--verbose", action="store_true", help="Force per-case progress lines on stderr even when stderr is not a TTY")
     p_eval.add_argument("--out-html", default="")
     p_eval.add_argument("--out-json", default="")
     p_eval.add_argument("--out-otel", default="", help="Export experimental OTLP-compatible GenAI JSON trace")
@@ -156,8 +187,8 @@ def main() -> int:
     p_sb.add_argument("--inject-fake-green", action="store_true")
     p_sb.add_argument("--inject-restore-fail", action="store_true")
     p_sb.add_argument("--demo", action="store_true", help="Start sandbox, run full E2E acceptance, print report path & exit")
-    p_sb.add_argument("--out-html", default="./sandbox-report.html")
-    p_sb.add_argument("--out-json", default="./sandbox-summary.json")
+    p_sb.add_argument("--out-html", default="")
+    p_sb.add_argument("--out-json", default="")
 
     # --- lab (grouped research & diagnostic subcommands) ---
     p_lab = sub.add_parser("lab", help="Research, diagnostics & analytics subcommands")
@@ -197,21 +228,35 @@ def main() -> int:
         if outcomes["skipped"]:
             print(f"Skipped existing (pass --force to overwrite): {', '.join(outcomes['skipped'])}")
         if args.template == "pytest":
-            print("Next: run `pytest test_agent_eval.py --allow-write --agent-eval-report=./report.html`")
+            print(
+                'Next: ensure pytest is installed (`pip install pytest` or `pip install "agent-eval-studio[pytest]"`), then run:'
+            )
+            print("  pytest test_agent_eval.py --allow-write --agent-eval-report=./report.html")
         else:
             print("Next: run `agent-eval doctor` then `agent-eval eval --allow-write`")
         return EXIT_OK
 
     if args.command == "inspect":
-        from agent_eval.core.inspector import run_interactive_inspect
+        from agent_eval.core.inspector import run_interactive_inspect, run_non_interactive_inspect
 
         try:
-            rep = run_interactive_inspect(
-                args.url,
-                out_dir=Path(args.out_dir).resolve(),
-                save_storage_state=not args.no_storage_state,
-                force=args.force,
-            )
+            if args.non_interactive:
+                rep = run_non_interactive_inspect(
+                    args.url,
+                    out_dir=Path(args.out_dir).resolve(),
+                    storage_state_path=args.storage_state,
+                    pre_clicks=list(args.click or []),
+                    prompt=args.prompt,
+                    timeout_sec=args.timeout,
+                    force=args.force,
+                )
+            else:
+                rep = run_interactive_inspect(
+                    args.url,
+                    out_dir=Path(args.out_dir).resolve(),
+                    save_storage_state=not args.no_storage_state,
+                    force=args.force,
+                )
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return EXIT_CONFIG_OR_SAFETY_ERROR
@@ -223,6 +268,7 @@ def main() -> int:
             live=args.live,
             sample_target=args.sample_target,
             allow_python_hooks=args.allow_python_hooks,
+            allow_placeholders=args.allow_placeholders,
         )
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -250,6 +296,12 @@ def main() -> int:
             state_mode=args.state_mode,
         )
         if args.demo:
+            sb_html, sb_json = _resolve_sandbox_outputs(
+                args.out_html,
+                args.out_json,
+                inject_fake_green=args.inject_fake_green,
+                inject_restore_fail=args.inject_restore_fail,
+            )
             try:
                 cfg, base_dir = load_config(cfg_path)
                 summary = run_quick_eval(
@@ -260,8 +312,8 @@ def main() -> int:
                     headless=True,
                     timeout_sec=30,
                     title=cfg["title"],
-                    out_html=args.out_html,
-                    out_json=args.out_json,
+                    out_html=sb_html,
+                    out_json=sb_json,
                     allow_write=True,
                     state_hooks_spec=cfg["state"]["hooks"],
                     judge_mode="rule",
@@ -282,8 +334,8 @@ def main() -> int:
                 f"unsupported={summary['unsupported']} unverified={summary['unverified']} "
                 f"restores_confirmed={summary['restoreConfirmedCount']}"
             )
-            print(f"HTML report: {Path(args.out_html).resolve()}")
-            print(f"JSON summary: {Path(args.out_json).resolve()}")
+            print(f"HTML report: {Path(sb_html).resolve()}")
+            print(f"JSON summary: {Path(sb_json).resolve()}")
             return EXIT_GATE_FAILED if (summary["failed"] > 0 or summary["unverified"] > 0) else EXIT_OK
 
         print(f"Order/Refund Sandbox running at {base_url} (protocol={args.protocol}, state_mode={args.state_mode})")
@@ -355,8 +407,40 @@ def main() -> int:
                 else cfg["gate"].get("min_pass_lower_bound")
             )
 
+            # Preflight check: block unresolved ${ENV_VAR} before any external HTTP/browser call
+            effective_target_check = dict(target)
+            if args.base_url:
+                effective_target_check["base_url"] = base_url
+            if args.model:
+                effective_target_check["model"] = model
+            if args.preset:
+                effective_target_check["preset"] = preset
+            if args.storage_state:
+                effective_target_check["storage_state"] = storage_state
+            if args.target:
+                effective_target_check["callable"] = target_spec
+            unresolved: list[tuple[str, str]] = []
+            unresolved.extend(find_unresolved_env_vars(effective_target_check, "target"))
+            hooks_cfg = (cfg.get("state") or {}).get("hooks")
+            if hooks_cfg:
+                unresolved.extend(find_unresolved_env_vars(hooks_cfg, "state.hooks"))
+            eff_j_mode, _j_key, _j_model = resolve_judge_mode(
+                judge_mode,
+                judge_api_key_env=str(judge_cfg.get("api_key_env") or "JUDGE_API_KEY"),
+                judge_model=str(judge_cfg.get("model") or ""),
+            )
+            if eff_j_mode in ("hybrid", "llm"):
+                unresolved.extend(find_unresolved_env_vars(judge_cfg, "judge"))
+            if unresolved:
+                desc = ", ".join(f"{p}=${{{v}}}" for p, v in unresolved)
+                raise ConfigError(
+                    f"Unresolved environment variable(s): {desc}. Set them in your shell or .env before running eval."
+                )
+
             selected_seqs: set[int] | None = None
+            prev_summary_obj: dict[str, object] | None = None
             if args.rerun_failed:
+                prev_summary_obj = json.loads(Path(args.rerun_failed).read_text(encoding="utf-8-sig"))
                 failed_seqs = extract_failed_case_seqs(args.rerun_failed)
                 if not failed_seqs:
                     if args.json:
@@ -390,6 +474,7 @@ def main() -> int:
                 for k in ("stream", "headers", "temperature", "tools", "system_prompt", "max_retries")
                 if k in target and target[k] is not None
             }
+            defer_outputs = bool(prev_summary_obj is not None)
             summary = run_quick_eval(
                 dataset_path=dataset,
                 adapter_key=adapter_key,
@@ -402,8 +487,8 @@ def main() -> int:
                 headless=headless,
                 timeout_sec=timeout_sec,
                 title=title,
-                out_html=args.out_html or None,
-                out_json=args.out_json or None,
+                out_html=None if defer_outputs else (args.out_html or None),
+                out_json=None if defer_outputs else (args.out_json or None),
                 allow_write=allow_write,
                 allow_python_hooks=args.allow_python_hooks,
                 state_hooks_spec=(cfg.get("state") or {}).get("hooks"),
@@ -416,9 +501,33 @@ def main() -> int:
                 judge_api_key_env=str(judge_cfg.get("api_key_env") or "JUDGE_API_KEY"),
                 base_dir=base_dir,
                 quiet=args.quiet,
+                verbose=args.verbose,
                 adapter_extra=adapter_extra or None,
                 case_seqs=selected_seqs,
             )
+            if prev_summary_obj is not None:
+                if args.no_merge_rerun:
+                    summary["rerunInfo"] = {
+                        "merged": False,
+                        "rerunSubset": True,
+                        "rerunFrom": str(args.rerun_failed),
+                        "rerunSeqs": sorted(selected_seqs or set()),
+                        "originalTotal": len(prev_summary_obj.get("results") or []),
+                    }
+                else:
+                    summary = merge_rerun_summary(
+                        prev_summary_obj,
+                        summary,
+                        rerun_from=str(args.rerun_failed),
+                    )
+                if args.out_json:
+                    jp = Path(args.out_json)
+                    jp.parent.mkdir(parents=True, exist_ok=True)
+                    jp.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+                if args.out_html:
+                    hp = Path(args.out_html)
+                    hp.parent.mkdir(parents=True, exist_ok=True)
+                    hp.write_text(render_html_report(summary), encoding="utf-8", newline="\n")
         except Exception as exc:
             if (
                 isinstance(

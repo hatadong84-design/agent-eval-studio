@@ -166,8 +166,13 @@ def test_doctor_and_eval_auto_discover_and_doctor_fails_without_config(
     assert "init" in res_missing["checks"][0]["detail"].lower()
 
     scaffold_project(template="web", out_dir=tmp_path)
-    # Switch adapter to mock so offline eval runs without Playwright
-    cfg_text = (tmp_path / "agent-eval.yaml").read_text(encoding="utf-8").replace("generic_web", "mock")
+    # Switch adapter to mock and replace placeholder URL so offline eval/doctor pass
+    cfg_text = (
+        (tmp_path / "agent-eval.yaml")
+        .read_text(encoding="utf-8")
+        .replace("generic_web", "mock")
+        .replace("https://your-agent.example.com", "http://127.0.0.1:8765")
+    )
     (tmp_path / "agent-eval.yaml").write_text(cfg_text, encoding="utf-8")
 
     res_found = run_doctor()
@@ -276,7 +281,14 @@ def test_doctor_flags_unresolved_env_placeholders_and_example_urls(tmp_path: Pat
     web_dir = tmp_path / "web"
     scaffold_project(template="web", out_dir=web_dir)
     res_web = run_doctor(config_path=web_dir / "agent-eval.yaml", env={})
+    assert res_web["ok"] is False
+    assert any(
+        c["status"] == "FAIL" and "your-agent.example.com" in c["detail"]
+        for c in res_web["checks"]
+    )
+    res_web_allow = run_doctor(config_path=web_dir / "agent-eval.yaml", env={}, allow_placeholders=True)
+    assert res_web_allow["ok"] is True
     assert any(
         c["status"] == "WARN" and "your-agent.example.com" in c["detail"]
-        for c in res_web["checks"]
+        for c in res_web_allow["checks"]
     )

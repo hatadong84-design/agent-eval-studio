@@ -2,6 +2,24 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.2.2] - 2026-12-27 (SPA Auth-Wall Race, `custom_sse` Anti-Fake Trace, Non-Interactive `inspect`, Schema Validation & Bilingual Report Polish)
+
+### Fixed
+- **SPA login-wall race polling, `timeout_sec` enforcement & URL redaction (`agent_eval/adapters/generic_web.py`, `agent_eval/core/doctor.py`)**: replaced hardcoded 20s `wait_for` in `GenericWebAdapter.login()` with a 250ms auth-wall vs `ready_selector` polling loop bounded by `config.timeout_ms`; added `redact_url()` to strip query strings and sensitive fragment tokens before logging in `AuthSessionExpiredError`, timeouts, and `doctor --live`; classified `doctor --live` failures into session-expired guidance vs copy-paste `setup_steps` YAML timeout hints.
+- **`custom_sse` nested/multi-path mapping & anti-fake tool trace (`agent_eval/core/stream_parsers.py`, `agent_eval/core/judge.py`)**: added candidate path lists for `tool_name_field`/`tool_args_field`/`tool_id_field`/`tool_status_field`/`delta_field` and `tool_subtype_field`/`tool_result_subtypes`/`tool_result_field` merging so `tool_result` events enrich rather than duplicate calls; stopped fabricating fake `"name": "tool"` entries when tool names cannot be extracted, failing closed as `unverified (R03, custom_sse_unmapped_tool_payload)`.
+- **Non-write fake greens no longer inflate `restores_confirmed` (`agent_eval/core/write_guard.py`)**: when a write tool appears in trace but no watched field changed, runs a defensive restore check yet records `restoreStatus: "skipped"` (`defensiveRestoreVerified: true`) instead of `"confirmed"`.
+- **`http_agent` JSON protocol labeling (`agent_eval/adapters/http_agent.py`, `agent_eval/core/doctor.py`)**: tagged non-SSE JSON responses with `protocol: "json"` so `doctor --live` no longer misreports JSON endpoints as `sse`.
+- **Assertion schema validation & preflight checks (`agent_eval/core/judge.py`, `agent_eval/core/quick_eval.py`, `agent_eval/core/config.py`, `agent_eval/cli.py`)**: validated all built-in assertion specs eagerly during `load_dataset()` (naming missing fields and actual keys); hoisted `find_unresolved_env_vars()` into `config.py` and blocked unresolved `${ENV_VAR}` in `eval` before sending any HTTP/browser call; changed `doctor` placeholder `target.base_url` check to default `FAIL` (add `--allow-placeholders` to downgrade to `WARN`).
+- **Safe `--rerun-failed` merging (`agent_eval/core/quick_eval.py`, `agent_eval/cli.py`)**: merged rerun results back into the previous summary by default (`rerunInfo.merged: true`, recomputing all KPIs and Wilson CI); added `--no-merge-rerun` which stamps a visible `rerunSubset: true` warning banner.
+
+### Added
+- **Headless `--non-interactive` `inspect` & non-TTY guard (`agent_eval/core/inspector.py`, `agent_eval/cli.py`)**: rejected interactive `inspect` upfront when `stdin` is not a TTY (preventing `EOFError` and orphan browsers); added `--non-interactive`, `--storage-state`, `--click` (emits enabled `setup_steps` and sets `login.ready_selector`), `--prompt`, and `--timeout`.
+- **Full bilingual HTML report banners, rule legend & KPI accuracy (`agent_eval/core/messages.py`, `agent_eval/core/report_html.py`, `agent_eval/core/quick_eval.py`)**: translated all top banners (`interrupted`, `unverified` breakdown, `rule-only`, `LOW_SAMPLE_CONFIDENCE`, `repeatK`, `rerunInfo`) into both EN and ZH; added `RULE_CODE_DESCRIPTIONS` hover tooltips and collapsible Rule Code Reference legend; updated `traceCount` to include `evidence == "trace"` runs and added `toolCallCaseCount`.
+- **Windows/CLI polish (`agent_eval/cli.py`, `agent_eval/core/quick_eval.py`, `pyproject.toml`)**: auto-named sandbox outputs per mode (`sandbox-report.html`, `sandbox-fake-green-report.html`, `sandbox-restore-fail-report.html`) to prevent overwrites; auto-silenced stderr progress when not a TTY (added `--verbose`); added optional extra `[pytest]` and clearer `init --template pytest` next steps.
+
+### Changed
+- **Documentation completeness (`docs/CONFIG_REFERENCE.md`, `README.md`, `README_CN.md`)**: added full `setup_steps` schema, nested `custom_sse` mapping guide, 16+ assertion field reference table, Rule Codes quick table, non-interactive `inspect` / `doctor --allow-placeholders` / `--rerun-failed` / `[pytest]` extra documentation, and distinct sandbox output paths.
+
 ## [1.2.1] - 2026-12-27 (Dom-Only Judge Fix, Non-Button Drawer Recording, Sentinel UI & README Refresh)
 
 ### Fixed

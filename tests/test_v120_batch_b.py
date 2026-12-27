@@ -77,7 +77,21 @@ def test_eval_cli_cases_and_rerun_failed(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert p2.returncode == 0, p2.stderr
-    assert [r["seq"] for r in json.loads(p2.stdout)["results"]] == [2, 4]
+    p2_data = json.loads(p2.stdout)
+    assert [r["seq"] for r in p2_data["results"]] == [1, 2, 3, 4, 5]
+    assert p2_data["rerunInfo"]["merged"] is True
+    assert p2_data["rerunInfo"]["rerunSeqs"] == [2, 4]
+
+    p2_sub = subprocess.run(
+        [sys.executable, "-m", "agent_eval.cli", "eval", "--dataset", str(ds), "--adapter", "mock", "--rerun-failed", str(prev), "--no-merge-rerun", "--no-fail", "--json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert p2_sub.returncode == 0, p2_sub.stderr
+    p2_sub_data = json.loads(p2_sub.stdout)
+    assert [r["seq"] for r in p2_sub_data["results"]] == [2, 4]
+    assert p2_sub_data["rerunInfo"]["rerunSubset"] is True
 
     p3 = subprocess.run(
         [sys.executable, "-m", "agent_eval.cli", "eval", "--dataset", str(ds), "--adapter", "mock", "--rerun-failed", str(all_pass), "--no-fail", "--json"],
