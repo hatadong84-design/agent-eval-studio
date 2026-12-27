@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from agent_eval.adapters.base import AdapterConfig
 from agent_eval.adapters.http_agent import HttpAgentAdapter
 from agent_eval.adapters.openai_api import OpenAiApiAdapter
@@ -389,6 +391,78 @@ def test_inspector_dom_diff_and_selector_provenance(tmp_path: Path) -> None:
         selector_sources=sources,
     )
     assert rep["selectorSources"]["assistant_message_selector"] == "dom_diff"
+
+
+def test_inspector_dom_diff_ignores_spa_root_containers_and_wrapper_divs() -> None:
+    before = [{"selector": "#app", "text": "Sidebar Welcome", "depth": 1, "length": 15, "tag": "div"}]
+    after = [
+        {"selector": "#app", "text": "Sidebar Welcome\nping\nI am your assistant.", "depth": 1, "length": 41, "tag": "div"},
+        {"selector": "#chat-wrapper", "text": "ping\nI am your assistant.", "depth": 4, "length": 25, "tag": "div"},
+        {"selector": "div.msg-user", "text": "ping", "depth": 6, "length": 4, "tag": "div"},
+        {"selector": "div.assistant-content", "text": "I am your assistant.", "depth": 7, "length": 20, "tag": "div"},
+    ]
+    dd = diff_dom_snapshots(before, after, last_user_text="ping")
+    assert dd["assistant_message_selector"] == "div.assistant-content"
+
+
+def test_inspector_records_final_chat_url_and_entry_url(tmp_path: Path) -> None:
+    out_dir = tmp_path / "url_case"
+    rep = build_inspect_outputs(
+        out_dir=out_dir,
+        target_url="https://example.invalid/#/chat",
+        entry_url="https://example.invalid/#/login?redirect=/dashboard",
+        http_captures=[],
+        ws_urls=["wss://example.invalid/ws"],
+        selectors={"input_selector": "textarea.chat"},
+    )
+    assert rep["targetUrl"] == "https://example.invalid/#/chat"
+    assert rep["entryUrl"] == "https://example.invalid/#/login?redirect=/dashboard"
+    cfg = yaml.safe_load((out_dir / "agent-eval.yaml").read_text(encoding="utf-8"))
+    assert cfg["target"]["base_url"] == "https://example.invalid/#/chat"
+
+
+def test_inspector_preserves_empty_send_selector_for_enter_submit(tmp_path: Path) -> None:
+    out_dir = tmp_path / "enter_case"
+    build_inspect_outputs(
+        out_dir=out_dir,
+        target_url="https://example.invalid/#/chat",
+        http_captures=[],
+        ws_urls=[],
+        selectors={
+            "input_selector": "textarea.mc-textarea",
+            "send_selector": "",
+            "assistant_message_selector": "div.reply",
+        },
+    )
+    profile = yaml.safe_load((out_dir / "site-profile.yaml").read_text(encoding="utf-8"))
+    assert profile["chat"]["send_selector"] == ""
+
+
+def test_inspector_dom_diff_skips_thinking_chain_nodes_for_answer_bubble() -> None:
+    after = [
+        {"selector": "div.hp-thought-chain-node-title", "text": "Thinking completed", "depth": 9, "length": 18, "tag": "div"},
+        {"selector": "div.thinking-content", "text": "Let me analyze the user greeting carefully.", "depth": 8, "length": 43, "tag": "div"},
+        {
+            "selector": "div.assistant-markdown",
+            "text": "Hello! I can help you inspect devices, analyze dashboards, and answer policy questions.",
+            "depth": 7,
+            "length": 87,
+            "tag": "div",
+        },
+    ]
+    dd = diff_dom_snapshots([], after, last_user_text="hi")
+    assert dd["assistant_message_selector"] == "div.assistant-markdown"
+
+
+def test_doctor_live_smoke_timeout_includes_url_and_setup_steps_hint() -> None:
+    from agent_eval.core.doctor import _format_live_smoke_error
+
+    msg = _format_live_smoke_error(
+        TimeoutError("Locator.wait_for: Timeout 20000ms exceeded"),
+        current_url="https://example.invalid/#/dashboard",
+    )
+    assert "current_url=https://example.invalid/#/dashboard" in msg
+    assert "setup_steps" in msg
 
 
 def test_openai_non_streaming_and_http_agent_custom_sse(monkeypatch: Any) -> None:

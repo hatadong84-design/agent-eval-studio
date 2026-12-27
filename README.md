@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.1.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.1.1-green.svg)](./CHANGELOG.md)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Config Reference](./docs/CONFIG_REFERENCE.md) · [Architecture](./ARCHITECTURE.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Real LLM Proof](./examples/real-tool-agent-pytest/README.md) · [Changelog](./CHANGELOG.md)
 

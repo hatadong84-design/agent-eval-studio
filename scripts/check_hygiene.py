@@ -30,6 +30,7 @@ SKIP_DIRS = {
     "storage",
     ".pytest_cache",
     ".ruff_cache",
+    ".agent-eval",
 }
 
 SKIP_FILES = {

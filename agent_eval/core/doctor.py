@@ -17,6 +17,20 @@ def _add_check(checks: list[dict[str, str]], status: str, name: str, detail: str
     checks.append({"status": status, "name": name, "detail": detail})
 
 
+def _format_live_smoke_error(exc: Exception, *, current_url: str = "") -> str:
+    msg = f"{type(exc).__name__}: {exc}"
+    if current_url:
+        msg += f" (current_url={current_url})"
+    low = f"{type(exc).__name__} {exc}".lower()
+    if "timeout" in low or "wait_for" in low:
+        msg += (
+            " Hint: if the chat panel is hidden behind a drawer/floating button after login, "
+            "set login.ready_selector to a post-login element (or empty) and add a click step in "
+            "setup_steps in site-profile.yaml."
+        )
+    return msg
+
+
 def run_doctor(
     *,
     config_path: str | Path | None = None,
@@ -112,6 +126,7 @@ def run_doctor(
     # Optional `--live` smoke prompt verification
     if live and target.get("adapter") != "mock":
         smoke_prompt = str((cfg.get("doctor") or {}).get("smoke_prompt") or "ping")
+        last_url = ""
         try:
             extra: dict[str, Any] = {}
             if target.get("model"):
@@ -149,6 +164,7 @@ def run_doctor(
                     if target.get("storage_state"):
                         ctx_kw["storage_state"] = str(target["storage_state"])
                     ctx = browser.new_context(**ctx_kw)
+                    page: Any = None
                     try:
                         page = ctx.new_page()
                         adapter.login(page, adapter.config)
@@ -162,6 +178,13 @@ def run_doctor(
                         adapter.wait_for_response(page, int(target.get("timeout_sec") or 60) * 1000)
                         ans = adapter.extract_answer(page)
                         tr = adapter.get_last_trace()
+                    except Exception:
+                        if page is not None:
+                            try:
+                                last_url = str(getattr(page, "url", "") or "")
+                            except Exception:
+                                last_url = ""
+                        raise
                     finally:
                         ctx.close()
                         browser.close()
@@ -194,7 +217,7 @@ def run_doctor(
                     f"protocol={proto}, chars={len(ans)}, tool_calls={tcs}",
                 )
         except Exception as exc:
-            _add_check(checks, "FAIL", "live_smoke", f"{type(exc).__name__}: {exc}")
+            _add_check(checks, "FAIL", "live_smoke", _format_live_smoke_error(exc, current_url=last_url))
 
     ok = not any(c["status"] == "FAIL" for c in checks)
     return {"ok": ok, "checks": checks}

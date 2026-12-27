@@ -125,7 +125,7 @@ def _write_draft_files(
         },
         "chat": {
             "input_selector": sels.get("input_selector") or "textarea",
-            "send_selector": sels.get("send_selector") or 'button[type="submit"]',
+            "send_selector": str(sels.get("send_selector") or ""),
             "assistant_message_selector": sels.get("assistant_message_selector") or ".assistant-message",
             "stop_selector": sels.get("stop_selector") or "",
             "exclude_selectors": [],
@@ -224,10 +224,11 @@ _INSPECT_LISTENER_JS = """() => {
     return el.tagName.toLowerCase();
   }
   function snapshotDom() {
-    const nodes = Array.from(document.querySelectorAll('div, article, section, p, li, main')).slice(0, 600);
+    const nodes = Array.from(document.querySelectorAll('div, article, section, p, li, main')).slice(-1200);
     const out = [];
     for (const el of nodes) {
       if (el.closest('textarea, input, script, style, nav, header, footer')) continue;
+      if (el.matches && el.matches('#app, #root, #__next, #__nuxt, #nuxt')) continue;
       const text = (el.innerText || el.textContent || '').trim();
       if (!text || text.length > 4000) continue;
       const depth = (() => { let d = 0, p = el; while (p.parentElement) { d++; p = p.parentElement; } return d; })();
@@ -259,6 +260,24 @@ _INSPECT_LISTENER_JS = """() => {
 }"""
 
 
+_ROOT_CONTAINER_SELECTORS = frozenset(
+    {
+        "#app",
+        "#root",
+        "#__next",
+        "#nuxt",
+        "#__nuxt",
+        "#mount",
+        "#main",
+        "body",
+        "html",
+        "main",
+    }
+)
+_THINKING_SELECTOR_RE = re.compile(r"(?:thought|thinking|reasoning|think-chain|chain-node)", re.I)
+_ANSWER_HINT_RE = re.compile(r"(?:answer|assistant|reply|markdown|message|content|bubble|prose)", re.I)
+
+
 def diff_dom_snapshots(
     before_snapshot: list[dict[str, Any]],
     after_snapshot: list[dict[str, Any]],
@@ -280,11 +299,12 @@ def diff_dom_snapshots(
         sel = str(item.get("selector") or "").strip()
         if not text or not sel or len(text) < 2:
             continue
+        if sel.lower() in _ROOT_CONTAINER_SELECTORS:
+            continue
         if text in before_texts:
             continue
         if user_norm and text == user_norm:
             continue
-        # 跳过纯包裹父容器：若存在更深层子节点具有完全相同新增文本则优先取更具体节点
         candidates.append(
             {
                 "selector": sel,
@@ -296,13 +316,25 @@ def diff_dom_snapshots(
         )
     if not candidates:
         return {"assistant_message_selector": "", "source": "none", "matched_text_preview": ""}
-    # Prefer non-trivial selector specificity (id/data-testid/aria-label/class over bare tag),
-    # then deeper DOM nodes with focused message text.
-    def _score(cand: dict[str, Any]) -> tuple[int, int, int, int]:
+    # Prefer focused reply nodes that do not wrap the user's message text
+    if user_norm:
+        focused = [c for c in candidates if user_norm not in c["text"]]
+        if focused:
+            candidates = focused
+    # Skip reasoning / thought-chain nodes when non-thinking candidates exist
+    non_thinking = [c for c in candidates if not _THINKING_SELECTOR_RE.search(c["selector"])]
+    if non_thinking:
+        candidates = non_thinking
+
+    # Prefer non-trivial selector, answer-like class names, substantive reply length & depth
+    def _score(cand: dict[str, Any]) -> tuple[int, int, int, int, int, int]:
         sel = cand["selector"]
+        not_bare_tag = 1 if (sel.startswith("#") or "[data-testid=" in sel or "[aria-label=" in sel or "." in sel) else 0
+        answer_hint = 1 if _ANSWER_HINT_RE.search(sel) else 0
+        length = cand["length"]
+        substantive_len = 2 if 20 <= length <= 1500 else (1 if 4 <= length < 20 else 0)
         spec = 4 if sel.startswith("#") else (3 if "[data-testid=" in sel else (2 if "[aria-label=" in sel else (1 if "." in sel else 0)))
-        reasonable_len = 1 if 4 <= cand["length"] <= 1500 else 0
-        return (spec, reasonable_len, cand["depth"], -cand["length"])
+        return (not_bare_tag, answer_hint, substantive_len, cand["depth"], min(length, 400), spec)
 
     candidates.sort(key=_score, reverse=True)
     best = candidates[0]
@@ -363,6 +395,7 @@ def build_inspect_outputs(
     selector_sources: dict[str, str] | None = None,
     storage_state_path: str = "",
     force: bool = False,
+    entry_url: str = "",
 ) -> dict[str, Any]:
     """Write inspect artifacts from captured traffic & DOM hints.
 
@@ -394,6 +427,8 @@ def build_inspect_outputs(
                 "Generated Tier 0 `sse.protocol: dom_only` drafts for DOM reply + StateHooks verification."
             ),
         }
+        if entry_url and entry_url != target_url:
+            report["entryUrl"] = entry_url
         (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         outcomes = _write_draft_files(
             out_dir=out_dir,
@@ -444,6 +479,8 @@ def build_inspect_outputs(
         "selectorSources": selector_sources or {},
         "storageState": storage_state_path,
     }
+    if entry_url and entry_url != target_url:
+        report["entryUrl"] = entry_url
     (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     outcomes = _write_draft_files(
@@ -578,11 +615,15 @@ def run_interactive_inspect(
             dom_diff_result=dom_diff,
             heuristic_selectors=heuristic_sels,
         )
+        final_url = str(getattr(page, "url", "") or "").strip() or url
+        if not final_url.startswith(("http://", "https://")):
+            final_url = url
         browser.close()
 
     report = build_inspect_outputs(
         out_dir=target_dir,
-        target_url=url,
+        target_url=final_url,
+        entry_url=url,
         http_captures=http_captures,
         ws_urls=ws_urls,
         selectors=selectors,

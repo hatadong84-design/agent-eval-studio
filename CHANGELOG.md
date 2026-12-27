@@ -2,6 +2,14 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.1.1] - 2026-12-27 (Judge Pure-QA Fix & Live SPA Inspect Hardening)
+
+### Fixed
+- **Pure knowledge/policy Q&A judging (`agent_eval/core/llm_judge.py`)**: clarified the judge `system_prompt` to distinguish executed action/state-change claims (requiring tool trace, conversation turns, or `factCheck` evidence) from pure knowledge/policy Q&A evaluated directly against the rubric, reserving `unsupported` for genuine out-of-scope refusals (committed in `3ee3101`).
+- **Live SPA `inspect` DOM diff & URL capture (`agent_eval/core/inspector.py`)**: excluded SPA root mount containers (`#app`, `#root`, `#__next`, `#nuxt`, `#__nuxt`, `#mount`, `#main`, `main`, `body`, `html`), parent wrappers containing the user message text, and thinking/thought-chain nodes (`thought|thinking|reasoning|think-chain|chain-node`); switched DOM sampling to the trailing 1,200 nodes with answer-focused length/depth scoring; recorded the post-login `page.url` as `target.base_url` (preserving `entryUrl` in `inspect-report.json`); kept empty `send_selector` consistent between `inspect-report.json` and `site-profile.yaml` for Enter-to-send UIs.
+- **Actionable `doctor --live` timeout diagnostics (`agent_eval/core/doctor.py`)**: appended `current_url` (captured before browser close) and a `setup_steps` hint when `live_smoke` times out waiting for a hidden drawer/floating chat input after login.
+- **Hygiene scanner ignores local session cache (`scripts/check_hygiene.py`)**: added gitignored `.agent-eval` to `SKIP_DIRS` so local `inspect` artifacts and `storage_state.json` do not fail repo hygiene checks.
+
 ## [1.1.0] - 2026-12-27 (Hybrid Judge Upgrade, Smart DOM Diff, Streaming Adapters & Upgraded Offline Report)
 
 ### Added
