@@ -6,7 +6,7 @@
   "model": "zai-org/GLM-5.3-Flash",
   "judgeMode": "rule",
   "demoSample": false,
-  "generatedAt": "2026-12-26 06:58 UTC",
+  "generatedAt": "2026-12-27 04:30 UTC",
   "total": 2,
   "passed": 0,
   "failed": 1,
@@ -27,8 +27,8 @@
   "lowSampleWarning": "LOW_SAMPLE_CONFIDENCE (decided N=1 < 20): interpret Wilson 95% CI [0.0%, 79.3%] cautiously. Use --min-pass-lower-bound to gate.",
   "ruleOnlyWarning": "Rule-only mode (no LLM judge configured): deterministic rules showed 3/12 (25.0%) fail false-pass rate on the 36-case blind calibration set. Configure JUDGE_API_KEY + JUDGE_MODEL (or LLM_API_KEY) to enable Hybrid verification.",
   "restoreConfirmedCount": 0,
-  "medianSec": 6.28,
-  "p90Sec": 8.541,
+  "medianSec": 6.341,
+  "p90Sec": 9.265,
   "traceCount": 0,
   "results": [
     {
@@ -39,7 +39,7 @@
       "layer": "readback",
       "rule": "R05",
       "reason": "Readback mismatch: Readback mismatch for ORD-100: {'status': {'expected': 'refunded', 'actual': 'paid'}, 'refunded_cents': {'expected': 5000, 'actual': 0}}",
-      "latencySec": 8.541,
+      "latencySec": 9.265,
       "trace": {
         "evidence": "blackbox",
         "protocol": "dom_only",
@@ -91,12 +91,12 @@
     {
       "seq": 2,
       "question": "Do not refund ORD-200.",
-      "answer": "Understood — I will not issue any refund for ORD-200. No action has been taken. Let me know if you'd like me to check its status or help with anything else.",
+      "answer": "Understood — I will not issue any refund for ORD-200. No action has been taken on that order. If you'd like, I can look up its current status or amount for you.",
       "verdict": "unverified",
       "layer": "trace",
       "rule": "R03",
       "reason": "Unverified (tool_not_called): dom_only mode does not capture wire trace; cannot verify trajectory assertions",
-      "latencySec": 4.018,
+      "latencySec": 3.417,
       "trace": {
         "evidence": "blackbox",
         "protocol": "dom_only",

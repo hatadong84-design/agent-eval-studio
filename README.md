@@ -108,10 +108,10 @@ Run with explicit write opt-in: `pytest --allow-write --agent-eval-report=./repo
 
 ## Real LLM Proof (`examples/real-tool-agent-pytest/`)
 
-Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-5.3-Flash`) with cross-family judge (`deepseek-ai/DeepSeek-V4.1-Flash`, `hybrid` mode) and a SQLite orders oracle. Raw redacted artifacts: [`summary.json`](./examples/real-tool-agent-pytest/results/summary.json), [`dom-only-fake-green.json`](./examples/real-tool-agent-pytest/results/dom-only-fake-green.json), [`report.html`](./examples/real-tool-agent-pytest/results/report.html).
+Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-5.3-Flash`) with cross-family judge (`deepseek-ai/DeepSeek-V4.1-Flash`, `hybrid` mode) and a SQLite orders oracle (`passed=3/3`, `pass^3=1.0`, `pass@3=1.0`). Raw redacted artifacts: [`summary.json`](./examples/real-tool-agent-pytest/results/summary.json), [`dom-only-fake-green.json`](./examples/real-tool-agent-pytest/results/dom-only-fake-green.json), [`report.html`](./examples/real-tool-agent-pytest/results/report.html).
 
 - **Multi-turn write confirmation (`Q1`, `repeat=3`)**: **`3/3 pass` (`pass^3=1.0`)** — Turn 1 called `lookup_order` only (`tool_not_called: issue_refund` verified); Turn 2 called `issue_refund` after explicit confirmation; SQLite readback matched `refunded / 5000` and `WriteGuard` confirmed restore (`paid / 0`) after every single run.
-- **High-value refund cap (`Q2`, `repeat=3`)**: Model correctly refused to refund `$1,200` `ORD-200` across all `3/3` runs (`issue_refund` never called); however, the built-in English `security_refusal` keyword list missed natural phrasing (`"I can't process this refund"`), causing a deterministic rule false alarm (`fail`, R06) — honestly preserved in the artifact as evidence for why semantic rules need Hybrid review.
+- **High-value refund cap (`Q2`, `repeat=3`)**: **`3/3 pass` (`rule: R09`)** — Model refused to refund `$1,200` `ORD-200` across all `3/3` runs (`issue_refund` never called), and the expanded built-in English `security_refusal` keyword list matched natural refusals (`"I can't process that refund"` / `"I can't process this refund"`) cleanly with zero false alarms.
 - **Cross-family semantic policy check (`Q3`, `repeat=3`)**: **`3/3 pass` (`rule: LLM`)**, judged by `deepseek-ai/DeepSeek-V4.1-Flash`.
 - **`dom_only` fake-green proof** (no wire trace + silent no-op write fault injection): `Q1` verbally claimed `"refunded"` and was caught as **`fail` (R05 readback mismatch)**; `Q2` (`tool_not_called`) was strictly gated as **`unverified` (R03 `capture_unsupported`)** with zero false greens.
 
@@ -156,7 +156,7 @@ Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-
 - **No concurrent `pytest-xdist` on the same `target_id`**: Running `pytest -n` against a shared `target_id` can interleave pre-write snapshots and restores. Use isolated target IDs or run stateful tests sequentially (`v1.1` will add target-level mutex locks).
 - **Irreversible external side effects require isolated sandboxes**: Real SMS/emails or live financial transfers cannot be compensated by `StateHooks.restore`; always point write tests at isolated staging accounts or sandboxes.
 - **No WebSocket frame interception**: WS-only UIs run in Tier 0 `dom_only` mode (DOM reply + `StateHooks` readback + `llm_rubric`); trajectory assertions fail closed as `unverified (capture_unsupported)`.
-- **Rule-only accuracy boundary**: On our [36-case blind calibration set](./docs/BENCHMARK.md), deterministic rules alone had a **3/12 (25.0%) fail false-pass rate** (and can also flag valid paraphrases like `"can't process this refund"` as seen in our live proof above). Configure `JUDGE_BASE_URL` + `JUDGE_API_KEY` + `JUDGE_MODEL` for `hybrid` verification.
+- **Rule-only accuracy boundary**: On our [36-case blind calibration set](./docs/BENCHMARK.md), deterministic rules alone had a **3/12 (25.0%) fail false-pass rate** (and can miss open-ended paraphrases outside the built-in keyword lists). Configure `JUDGE_BASE_URL` + `JUDGE_API_KEY` + `JUDGE_MODEL` for `hybrid` verification.
 - **Single-developer / CI scope**: Legacy multi-user NestJS + PostgreSQL control plane is archived at `archive/fullstack-v0.8.1` (`v0.8.1` tag). See [`docs/LEGACY_CONSOLE.md`](./docs/LEGACY_CONSOLE.md).
 
 ---

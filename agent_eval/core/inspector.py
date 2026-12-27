@@ -3,7 +3,7 @@
 Captures HTTP response streams and WebSocket frames during one manual user turn,
 uses the shared `stream_parsers.detect_protocol()` single source of truth, writes
 `inspect-report.json` + redacted `.agent-eval/captured-response.raw`, and generates
-`agent-eval.yaml` + `site-profile.yaml` drafts (UNLESS the target is WebSocket-only).
+`agent-eval.yaml` + `site-profile.yaml` + minimal `cases.jsonl` drafts (falling back to Tier 0 `sse.protocol: dom_only` when the target is WebSocket-only or uses an unknown stream).
 """
 
 from __future__ import annotations

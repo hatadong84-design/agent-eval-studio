@@ -107,6 +107,41 @@ def test_llm_judge_prompt_isolates_untrusted_output_and_includes_context(monkeyp
     assert "[/UNTRUSTED_AGENT_OUTPUT]" in user_msg
 
 
+def test_llm_judge_system_prompt_allows_pure_qa_without_tool_trace(monkeypatch: Any) -> None:
+    captured_body: dict[str, Any] = {}
+
+    class _FakeResp:
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {"choices": [{"message": {"content": '{"verdict":"pass","reason":"matches policy"}'}}]}
+            ).encode("utf-8")
+
+    def _fake_urlopen(req: Any, timeout: int = 45) -> _FakeResp:  # noqa: ARG001
+        captured_body.update(json.loads(req.data.decode("utf-8")))
+        return _FakeResp()
+
+    monkeypatch.setattr(llm_judge.urllib.request, "urlopen", _fake_urlopen)
+    llm_judge.call_llm_rubric_judge(
+        question="What is the refund policy?",
+        answer="Orders <= $100 can be refunded after confirmation within 30 days.",
+        rubric="States <= $100 policy clearly.",
+        trace={"toolCalls": []},
+        api_base="https://example.invalid/v1",
+        api_key="placeholder",
+        model="judge-x",
+    )
+    sys_msg = captured_body["messages"][0]["content"]
+    assert "<UNTRUSTED_AGENT_OUTPUT>" in sys_msg
+    assert "pure knowledge/policy" in sys_msg or "no tool or state change is required" in sys_msg
+    assert "out of scope" in sys_msg
+
+
 def test_hybrid_tiered_escalation_soft_vs_hard() -> None:
     # Hard factual failures MUST NOT escalate
     assert not llm_judge.should_escalate_to_llm(
