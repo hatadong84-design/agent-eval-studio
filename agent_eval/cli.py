@@ -119,6 +119,7 @@ def main() -> int:
     p_eval.add_argument("--allow-write", action="store_true", help="Opt in to write/restore execution for mutating cases")
     p_eval.add_argument("--allow-python-hooks", action="store_true", help="Trust and execute local Python hooks")
     p_eval.add_argument("--no-screenshots", action="store_true", help="Disable inline Base64 browser screenshots")
+    p_eval.add_argument("--quiet", action="store_true", help="Suppress per-case progress lines on stderr")
     p_eval.add_argument("--out-html", default="")
     p_eval.add_argument("--out-json", default="")
     p_eval.add_argument("--out-otel", default="", help="Export experimental OTLP-compatible GenAI JSON trace")
@@ -347,6 +348,11 @@ def main() -> int:
                 else cfg["gate"].get("min_pass_lower_bound")
             )
 
+            adapter_extra = {
+                k: target[k]
+                for k in ("stream", "headers", "temperature", "tools", "system_prompt")
+                if k in target and target[k] is not None
+            }
             summary = run_quick_eval(
                 dataset_path=dataset,
                 adapter_key=adapter_key,
@@ -371,6 +377,8 @@ def main() -> int:
                 judge_api_base=str(judge_cfg.get("api_base") or ""),
                 judge_api_key_env=str(judge_cfg.get("api_key_env") or "JUDGE_API_KEY"),
                 base_dir=base_dir,
+                quiet=args.quiet,
+                adapter_extra=adapter_extra or None,
             )
         except Exception as exc:
             if (
@@ -451,6 +459,10 @@ def main() -> int:
             import webbrowser
 
             webbrowser.open(Path(args.out_html).resolve().as_uri())
+
+        if summary.get("interrupted"):
+            print("  [INTERRUPTED] Partial results saved safely after Ctrl+C.", file=sys.stderr)
+            return 130
 
         if any(r.get("verdict") in fail_on_list for r in (summary.get("results") or [])):
             return EXIT_GATE_FAILED

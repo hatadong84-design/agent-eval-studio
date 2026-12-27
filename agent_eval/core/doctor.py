@@ -127,6 +127,9 @@ def run_doctor(
                     extra["base_dir"] = str(base_dir)
             if target.get("http") is not None:
                 extra["http"] = target["http"]
+            for k in ("stream", "headers", "temperature", "tools", "system_prompt"):
+                if k in target and target[k] is not None:
+                    extra.setdefault(k, target[k])
             adapter_key = str(target["adapter"])
             default_url = "http://127.0.0.1:3000" if adapter_key in ("generic_web", "default") else ""
             adapter = create_adapter(

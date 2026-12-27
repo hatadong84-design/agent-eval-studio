@@ -204,6 +204,155 @@ def _write_draft_files(
     return outcomes
 
 
+_INSPECT_LISTENER_JS = """() => {
+  if (window.__aesInspectState) return;
+  const HASH_CLASS_RE = /(?:^css-[a-z0-9]{5,}$|^sc-[a-zA-Z0-9]{5,}$|^_[a-zA-Z0-9_-]{8,}$|^[a-z]+-[a-f0-9]{6,}$|__[a-zA-Z0-9]{5,}$)/;
+  function buildSelector(el) {
+    if (!el || !el.tagName) return '';
+    if (el.id && !/^[0-9]|[:\\s]/.test(el.id) && !/[a-f0-9]{12,}/i.test(el.id)) {
+      return '#' + CSS.escape(el.id);
+    }
+    const tid = el.getAttribute && el.getAttribute('data-testid');
+    if (tid) return `[data-testid="${tid.replace(/"/g, '\\\\"')}"]`;
+    const al = el.getAttribute && el.getAttribute('aria-label');
+    if (al) return `${el.tagName.toLowerCase()}[aria-label="${al.replace(/"/g, '\\\\"')}"]`;
+    const classes = Array.from(el.classList || []).filter(c => c && c.length < 40 && !HASH_CLASS_RE.test(c));
+    if (classes.length) {
+      const sel = `${el.tagName.toLowerCase()}.${classes.slice(0, 2).map(c => CSS.escape(c)).join('.')}`;
+      return sel;
+    }
+    return el.tagName.toLowerCase();
+  }
+  function snapshotDom() {
+    const nodes = Array.from(document.querySelectorAll('div, article, section, p, li, main')).slice(0, 600);
+    const out = [];
+    for (const el of nodes) {
+      if (el.closest('textarea, input, script, style, nav, header, footer')) continue;
+      const text = (el.innerText || el.textContent || '').trim();
+      if (!text || text.length > 4000) continue;
+      const depth = (() => { let d = 0, p = el; while (p.parentElement) { d++; p = p.parentElement; } return d; })();
+      out.push({ selector: buildSelector(el), text, length: text.length, depth, tag: el.tagName.toLowerCase() });
+    }
+    return out;
+  }
+  const state = { inputSelector: '', sendSelector: '', beforeSnapshot: snapshotDom(), lastUserText: '' };
+  document.addEventListener('input', ev => {
+    const t = ev.target;
+    if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable)) {
+      state.inputSelector = buildSelector(t);
+      state.lastUserText = (t.value !== undefined ? t.value : (t.innerText || '')).trim();
+    }
+  }, true);
+  document.addEventListener('focusin', ev => {
+    const t = ev.target;
+    if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable) && !state.inputSelector) {
+      state.inputSelector = buildSelector(t);
+    }
+  }, true);
+  document.addEventListener('click', ev => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], input[type="submit"]') : null;
+    if (btn) state.sendSelector = buildSelector(btn);
+  }, true);
+  window.__aesInspectState = state;
+  window.__aesSnapshotDom = snapshotDom;
+  window.__aesBuildSelector = buildSelector;
+}"""
+
+
+def diff_dom_snapshots(
+    before_snapshot: list[dict[str, Any]],
+    after_snapshot: list[dict[str, Any]],
+    *,
+    last_user_text: str = "",
+) -> dict[str, Any]:
+    """Identify the most specific newly added assistant reply node by diffing text snapshots."""
+    before_texts = {
+        str(item.get("text") or "").strip()
+        for item in (before_snapshot or [])
+        if isinstance(item, dict) and str(item.get("text") or "").strip()
+    }
+    user_norm = str(last_user_text or "").strip()
+    candidates: list[dict[str, Any]] = []
+    for item in after_snapshot or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        sel = str(item.get("selector") or "").strip()
+        if not text or not sel or len(text) < 2:
+            continue
+        if text in before_texts:
+            continue
+        if user_norm and text == user_norm:
+            continue
+        # 跳过纯包裹父容器：若存在更深层子节点具有完全相同新增文本则优先取更具体节点
+        candidates.append(
+            {
+                "selector": sel,
+                "text": text,
+                "depth": int(item.get("depth") or 0),
+                "length": int(item.get("length") or len(text)),
+                "tag": str(item.get("tag") or "").lower(),
+            }
+        )
+    if not candidates:
+        return {"assistant_message_selector": "", "source": "none", "matched_text_preview": ""}
+    # Prefer non-trivial selector specificity (id/data-testid/aria-label/class over bare tag),
+    # then deeper DOM nodes with focused message text.
+    def _score(cand: dict[str, Any]) -> tuple[int, int, int, int]:
+        sel = cand["selector"]
+        spec = 4 if sel.startswith("#") else (3 if "[data-testid=" in sel else (2 if "[aria-label=" in sel else (1 if "." in sel else 0)))
+        reasonable_len = 1 if 4 <= cand["length"] <= 1500 else 0
+        return (spec, reasonable_len, cand["depth"], -cand["length"])
+
+    candidates.sort(key=_score, reverse=True)
+    best = candidates[0]
+    return {
+        "assistant_message_selector": best["selector"],
+        "source": "dom_diff",
+        "matched_text_preview": best["text"][:80],
+    }
+
+
+def merge_selector_probes(
+    *,
+    event_selectors: dict[str, str] | None = None,
+    dom_diff_result: dict[str, Any] | None = None,
+    heuristic_selectors: dict[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Merge event-listener / DOM-diff probes with heuristic fallbacks, recording provenance."""
+    ev = event_selectors or {}
+    dd = dom_diff_result or {}
+    he = heuristic_selectors or {}
+    selectors: dict[str, str] = {}
+    sources: dict[str, str] = {}
+
+    for key in ("input_selector", "send_selector"):
+        if str(ev.get(key) or "").strip():
+            selectors[key] = str(ev[key]).strip()
+            sources[key] = "event_listener"
+        elif str(he.get(key) or "").strip():
+            selectors[key] = str(he[key]).strip()
+            sources[key] = "heuristic"
+        else:
+            selectors[key] = ""
+            sources[key] = "heuristic"
+
+    dd_msg = str(dd.get("assistant_message_selector") or "").strip()
+    if dd_msg:
+        selectors["assistant_message_selector"] = dd_msg
+        sources["assistant_message_selector"] = "dom_diff"
+    elif str(he.get("assistant_message_selector") or "").strip():
+        selectors["assistant_message_selector"] = str(he["assistant_message_selector"]).strip()
+        sources["assistant_message_selector"] = "heuristic"
+    else:
+        selectors["assistant_message_selector"] = ""
+        sources["assistant_message_selector"] = "heuristic"
+
+    selectors["stop_selector"] = str(he.get("stop_selector") or "").strip()
+    sources["stop_selector"] = "heuristic"
+    return selectors, sources
+
+
 def build_inspect_outputs(
     *,
     out_dir: Path,
@@ -211,6 +360,7 @@ def build_inspect_outputs(
     http_captures: list[dict[str, Any]],
     ws_urls: list[str],
     selectors: dict[str, str] | None = None,
+    selector_sources: dict[str, str] | None = None,
     storage_state_path: str = "",
     force: bool = False,
 ) -> dict[str, Any]:
@@ -237,6 +387,7 @@ def build_inspect_outputs(
             "detectedProtocol": "dom_only",
             "websocketUrls": ws_urls,
             "candidateSelectors": sels,
+            "selectorSources": selector_sources or {},
             "storageState": storage_state_path,
             "message": (
                 "Target chat traffic uses WebSocket (wire-level trace capture unsupported). "
@@ -290,6 +441,7 @@ def build_inspect_outputs(
         "rawFixture": raw_fixture_rel,
         "websocketUrls": ws_urls,
         "candidateSelectors": sels,
+        "selectorSources": selector_sources or {},
         "storageState": storage_state_path,
     }
     (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -371,15 +523,21 @@ def run_interactive_inspect(
 
         http_captures.clear()
         ws_urls.clear()
+        # 注入轻量只读监听脚本并采集发送前 DOM 快照
+        try:
+            page.evaluate(_INSPECT_LISTENER_JS)
+        except Exception:
+            pass
         input("2) Send ONE test message in the browser, wait for the reply to finish, then press Enter... ")
 
-        selectors = page.evaluate(
+        heuristic_sels = page.evaluate(
             """() => {
                 const ta = document.querySelector('textarea, [contenteditable="true"]');
                 let inputSel = '';
                 if (ta) {
                     inputSel = ta.id ? `#${ta.id}` : (ta.tagName === 'TEXTAREA' ? 'textarea' : '[contenteditable="true"]');
                 }
+                const sendBtn = document.querySelector('button[type="submit"]');
                 const candMsgs = ['.assistant-message', '.markdown-body', '[data-role="assistant"]', 'article'];
                 let msgSel = '';
                 for (const s of candMsgs) {
@@ -388,10 +546,37 @@ def run_interactive_inspect(
                 const stopBtn = Array.from(document.querySelectorAll('button')).find(b => /stop/i.test(b.textContent || ''));
                 return {
                     input_selector: inputSel,
+                    send_selector: sendBtn ? 'button[type="submit"]' : '',
                     assistant_message_selector: msgSel,
                     stop_selector: stopBtn ? 'button:has-text("Stop")' : '',
                 };
             }"""
+        )
+        probe_payload: dict[str, Any] = {}
+        try:
+            probe_payload = page.evaluate(
+                """() => ({
+                    input_selector: (window.__aesInspectState && window.__aesInspectState.inputSelector) || '',
+                    send_selector: (window.__aesInspectState && window.__aesInspectState.sendSelector) || '',
+                    last_user_text: (window.__aesInspectState && window.__aesInspectState.lastUserText) || '',
+                    before_snapshot: (window.__aesInspectState && window.__aesInspectState.beforeSnapshot) || [],
+                    after_snapshot: window.__aesSnapshotDom ? window.__aesSnapshotDom() : [],
+                })"""
+            )
+        except Exception:
+            probe_payload = {}
+        dom_diff = diff_dom_snapshots(
+            probe_payload.get("before_snapshot") or [],
+            probe_payload.get("after_snapshot") or [],
+            last_user_text=str(probe_payload.get("last_user_text") or ""),
+        )
+        selectors, selector_sources = merge_selector_probes(
+            event_selectors={
+                "input_selector": str(probe_payload.get("input_selector") or ""),
+                "send_selector": str(probe_payload.get("send_selector") or ""),
+            },
+            dom_diff_result=dom_diff,
+            heuristic_selectors=heuristic_sels,
         )
         browser.close()
 
@@ -401,6 +586,7 @@ def run_interactive_inspect(
         http_captures=http_captures,
         ws_urls=ws_urls,
         selectors=selectors,
+        selector_sources=selector_sources,
         storage_state_path=storage_rel,
         force=force,
     )

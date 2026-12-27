@@ -22,6 +22,15 @@ jobs:
           pip install "agent-eval-studio[browser]"
           python -m playwright install chromium
 
+      - name: Restore Playwright storage_state from secret (optional, for authenticated Web UIs)
+        if: ${{ env.STORAGE_STATE_B64 != '' }}
+        env:
+          STORAGE_STATE_B64: ${{ secrets.AGENT_EVAL_STORAGE_STATE_B64 }}
+        run: |
+          mkdir -p .agent-eval
+          echo "$STORAGE_STATE_B64" | base64 -d > .agent-eval/storage_state.json
+          chmod 600 .agent-eval/storage_state.json
+
       - name: Run acceptance suite (with verified rollback)
         env:
           JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
@@ -33,6 +42,8 @@ jobs:
             --fail-on fail,unverified \
             --out-json ./current-summary.json \
             --out-html ./acceptance-report.html
+          # Note: if cookies expire, the run fails closed with unverified: auth_session_expired.
+          # Re-run `agent-eval inspect <url>` locally and refresh AGENT_EVAL_STORAGE_STATE_B64.
 
       - name: Regression diff against committed baseline
         if: always()

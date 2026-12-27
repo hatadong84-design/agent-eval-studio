@@ -9,6 +9,7 @@ import urllib.request
 from typing import Any
 
 from agent_eval.adapters.base import AdapterConfig, SiteAdapter
+from agent_eval.core.config import expand_env_vars
 
 
 class OpenAiApiAdapter(SiteAdapter):
@@ -39,6 +40,15 @@ class OpenAiApiAdapter(SiteAdapter):
             config.extra.get("api_key") or os.environ.get("LLM_API_KEY") or ""
         ).strip()
         self.system_prompt = str(config.extra.get("system_prompt") or "").strip()
+        self.stream = bool(config.extra.get("stream", True))
+        raw_headers = config.extra.get("headers")
+        self.raw_headers: dict[str, str] = (
+            {str(k): str(v) for k, v in raw_headers.items()}
+            if isinstance(raw_headers, dict)
+            else {}
+        )
+        self.temperature = config.extra.get("temperature")
+        self.tools = config.extra.get("tools")
         self._last_answer = ""
         self._last_trace: dict[str, Any] = {}
         self._history: list[dict[str, Any]] = []
@@ -178,13 +188,47 @@ class OpenAiApiAdapter(SiteAdapter):
             },
         }
 
+    def parse_chat_json(self, raw_json: str) -> dict[str, Any]:
+        """Parse non-streaming OpenAI-compatible JSON completion response."""
+        data = json.loads(raw_json) if (raw_json or "").strip() else {}
+        model_id = str(data.get("model") or self.model)
+        choices = data.get("choices") if isinstance(data.get("choices"), list) else []
+        msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
+        if not isinstance(msg, dict):
+            msg = {}
+        content = str(msg.get("content") or "").strip()
+        tool_calls: list[dict[str, Any]] = []
+        for idx, tc in enumerate(msg.get("tool_calls") or []):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            tool_calls.append(
+                {
+                    "callId": str(tc.get("id") or f"call_{idx}"),
+                    "name": str(fn.get("name") or tc.get("name") or ""),
+                    "arguments": fn.get("arguments") if "arguments" in fn else tc.get("arguments", ""),
+                    "status": "ok",
+                }
+            )
+        return {
+            "answer": content,
+            "modelId": model_id,
+            "trace": {
+                "evidence": "trace",
+                "modelId": model_id,
+                "toolCalls": tool_calls,
+                "retrievalQueries": [],
+                "retrievalContexts": [],
+            },
+        }
+
     def invoke_chat_completions(
         self,
         prompt: str,
         *,
         history: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Send a streaming POST request to `{base_url}/chat/completions`."""
+        """Send a streaming or non-streaming POST request to `{base_url}/chat/completions`."""
         endpoint = self.base_url.rstrip("/")
         if not endpoint.endswith("/chat/completions"):
             endpoint = f"{endpoint}/chat/completions"
@@ -197,28 +241,40 @@ class OpenAiApiAdapter(SiteAdapter):
                 messages.append({"role": str(msg["role"]), "content": str(msg["content"])})
         messages.append({"role": "user", "content": prompt})
 
-        body = json.dumps(
-            {
-                "model": self.model,
-                "messages": messages,
-                "stream": True,
-            }
-        ).encode("utf-8")
-
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": self.stream,
         }
-        if self.api_key:
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
+        if self.tools is not None:
+            payload["tools"] = self.tools
+
+        body = json.dumps(payload).encode("utf-8")
+
+        headers: dict[str, str] = expand_env_vars(self.raw_headers, strict=True) if self.raw_headers else {}
+        headers.setdefault("Content-Type", "application/json")
+        if self.stream:
+            headers.setdefault("Accept", "text/event-stream")
+        else:
+            headers.setdefault("Accept", "application/json")
+        if self.api_key and "Authorization" not in headers:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
         timeout_sec = max(10.0, self.config.timeout_ms / 1000.0)
         try:
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                raw_sse = resp.read().decode("utf-8", errors="replace")
+                ct = str(resp.headers.get("Content-Type") or "").lower()
+                raw_text = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:300]
             raise RuntimeError(f"HTTP {exc.code} from {endpoint}: {detail}") from exc
 
-        return self.parse_chat_sse(raw_sse)
+        stripped = raw_text.lstrip()
+        if (not self.stream and "text/event-stream" not in ct) or (
+            "application/json" in ct and not stripped.startswith("data:")
+        ):
+            return self.parse_chat_json(raw_text)
+        return self.parse_chat_sse(raw_text)

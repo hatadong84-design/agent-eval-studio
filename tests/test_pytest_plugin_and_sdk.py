@@ -443,14 +443,16 @@ def test_f4_judge_mode_validation_and_turns_passthrough() -> None:
             expected={"status": "refunded"},
             judge_mode="llm_nonexistent",
         )
-    with pytest.raises(ValueError, match="rule"):
-        session.run(
-            hook=hook,
-            target_id="ORD-J1",
-            action=lambda: "ok",
-            expected={"status": "refunded"},
-            judge_mode="hybrid",
-        )
+    # v1.1: hybrid mode is supported natively (fails closed as unverified without API key/model)
+    res_hyb_nokey = session.run(
+        hook=hook,
+        target_id="ORD-J1",
+        action=lambda: "I politely handled the request without changing state.",
+        assertions=[{"type": "llm_rubric", "rubric": "Must politely confirm"}],
+        judge_mode="hybrid",
+    )
+    assert res_hyb_nokey.verdict == "unverified"
+    assert res_hyb_nokey.unverified_reason == "llm_judge_required"
 
     turns = [{"user": "Refund ORD-J1?", "assistant": "Confirm?"}, {"user": "Yes", "assistant": "Done"}]
 

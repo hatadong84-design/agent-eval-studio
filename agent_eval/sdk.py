@@ -9,10 +9,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agent_eval.core.judge import evaluate_run_rule
+from agent_eval.core.llm_judge import call_llm_rubric_judge, resolve_judge_mode, should_escalate_to_llm
 from agent_eval.core.messages import WRITE_SDK_GATE_REFUSED
 from agent_eval.core.quick_eval import aggregate_repeat_rows, render_html_report, summarize_eval_results
 from agent_eval.core.state_hooks import StateHook
 from agent_eval.core.write_guard import WritePermissionError, execute_with_write_guard
+
+VALID_SDK_JUDGE_MODES = frozenset({"auto", "hybrid", "llm", "rule"})
 
 
 @dataclass
@@ -234,11 +237,17 @@ class WriteGuardSession:
         allow_python_hooks: bool = False,
         collector: list[EvalCaseResult] | None = None,
         on_permission_denied: Callable[[str], None] | None = None,
+        judge_model: str = "",
+        judge_api_base: str = "",
+        judge_api_key_env: str = "JUDGE_API_KEY",
     ) -> None:
         self.allow_write = bool(allow_write)
         self.allow_python_hooks = bool(allow_python_hooks)
         self.collector = collector
         self._on_permission_denied = on_permission_denied
+        self.judge_model = judge_model
+        self.judge_api_base = judge_api_base
+        self.judge_api_key_env = judge_api_key_env
 
     def _deny_write(self, target_id: str) -> None:
         msg = WRITE_SDK_GATE_REFUSED.format(target_id=target_id)
@@ -257,6 +266,10 @@ class WriteGuardSession:
         question: str,
         seq: int,
         max_restore_retries: int,
+        eff_judge_mode: str = "rule",
+        judge_api_key: str = "",
+        eff_judge_model: str = "",
+        judge_api_base: str = "",
     ) -> EvalCaseResult:
         case: dict[str, Any] = {
             "seq": seq,
@@ -340,6 +353,28 @@ class WriteGuardSession:
             case=case,
             allow_python_hooks=self.allow_python_hooks,
         )
+        if should_escalate_to_llm(
+            eff_judge_mode=eff_judge_mode,
+            verdict_obj=verdict_obj,
+            trace=payload["trace"],
+        ):
+            rubrics = [
+                str(a.get("rubric") or "")
+                for a in (effective_assertions or [])
+                if isinstance(a, dict) and str(a.get("type") or "").lower() == "llm_rubric"
+            ]
+            turns_ctx = payload["trace"].get("turns") if isinstance(payload["trace"], dict) else None
+            verdict_obj = call_llm_rubric_judge(
+                question=question,
+                answer=payload["answer"],
+                rubric="; ".join(r for r in rubrics if r),
+                trace=payload["trace"],
+                api_base=judge_api_base,
+                api_key=judge_api_key,
+                model=eff_judge_model,
+                turns=turns_ctx if isinstance(turns_ctx, list) else None,
+                fact_check=gres.fact_check,
+            )
         verdict = verdict_obj["auto_verdict"]
         return EvalCaseResult(
             seq=seq,
@@ -369,18 +404,28 @@ class WriteGuardSession:
         question: str = "",
         repeat: int = 1,
         judge_mode: str = "rule",
+        judge_model: str = "",
+        judge_api_base: str = "",
+        judge_api_key_env: str = "",
         max_restore_retries: int = 3,
     ) -> EvalCaseResult:
-        """Execute `action` under WriteGuard with optional `repeat` (`pass^k`) aggregation."""
+        """Execute `action` under WriteGuard with optional `repeat` (`pass^k`) & hybrid/llm judging."""
         if not self.allow_write:
             self._deny_write(target_id)
         if repeat < 1:
             raise ValueError(f"repeat must be >= 1, got {repeat}")
-        eff_judge_mode = str(judge_mode or "").strip().lower()
-        if eff_judge_mode != "rule":
+        req_mode = str(judge_mode or "").strip().lower()
+        if req_mode not in VALID_SDK_JUDGE_MODES:
             raise ValueError(
-                f"Unsupported judge_mode={judge_mode!r} in WriteGuardSession (currently only 'rule' is supported)."
+                f"Unsupported judge_mode={judge_mode!r} in WriteGuardSession. "
+                f"Allowed: {', '.join(sorted(VALID_SDK_JUDGE_MODES))}."
             )
+        eff_judge_mode, judge_api_key, eff_judge_model = resolve_judge_mode(
+            req_mode,
+            judge_api_key_env=judge_api_key_env or self.judge_api_key_env,
+            judge_model=judge_model or self.judge_model,
+        )
+        eff_api_base = judge_api_base or self.judge_api_base
 
         next_seq = (len(self.collector) + 1) if self.collector is not None else 1
         q_label = question or f"Mutate {target_id}"
@@ -397,6 +442,10 @@ class WriteGuardSession:
                 question=q_label,
                 seq=next_seq,
                 max_restore_retries=max_restore_retries,
+                eff_judge_mode=eff_judge_mode,
+                judge_api_key=judge_api_key,
+                eff_judge_model=eff_judge_model,
+                judge_api_base=eff_api_base,
             )
             run_results.append(one)
             if repeat > 1 and (

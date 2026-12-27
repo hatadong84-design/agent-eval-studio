@@ -2,6 +2,19 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.1.0] - 2026-12-27 (Hybrid Judge Upgrade, Smart DOM Diff, Streaming Adapters & Upgraded Offline Report)
+
+### Added
+- **Modular split (`agent_eval/core/llm_judge.py`, `agent_eval/core/report_html.py`)**: extracted LLM judging/retry logic and HTML report rendering out of `quick_eval.py` with full backward-compatible re-exports (preserving `monkeypatch.setattr(quick_eval, "_call_llm_rubric_judge", ...)`).
+- **Live progress, Ctrl+C partial checkpoint & 429/5xx backoff (`agent_eval/core/quick_eval.py`, `agent_eval/core/llm_judge.py`, `agent_eval/cli.py`)**: added `--quiet` (default live progress on `stderr`, never polluting `--json` `stdout`), graceful `KeyboardInterrupt` handling (completes active `WriteGuard` restore & browser teardown before saving partial JSON/HTML with `"interrupted": true`, exit `130`), and HTTP 429/502/503/504 exponential backoff honoring `Retry-After`.
+- **Upgraded `hybrid` judging across multi-turn & SDK (`agent_eval/core/llm_judge.py`, `agent_eval/core/quick_eval.py`, `agent_eval/sdk.py`)**: hard factual/structural assertions retain veto power; soft semantic classes (`llm_rubric`, `needs_human_review`, `security`/`boundary` rule `fail`) escalate in `hybrid` mode; judge prompts receive `turns` + `factCheck` context with `<UNTRUSTED_AGENT_OUTPUT>` injection boundaries; per-turn step assertions invoke LLM judges in `hybrid`/`llm` mode; `WriteGuardSession.run()` natively supports `auto | hybrid | llm | rule`.
+- **Smart `inspect` DOM Diff & event-listener selector probing (`agent_eval/core/inspector.py`)**: captures last focused/edited input and clicked send button, diffs before/after DOM text snapshots to locate new assistant reply nodes with stable selectors (`#id` > `data-testid` > `aria-label` > non-hash class), falls back gracefully to heuristics, and records `selectorSources` in `inspect-report.json`.
+- **Non-browser production adapter upgrades & CI cookie guide (`agent_eval/adapters/openai_api.py`, `agent_eval/adapters/http_agent.py`, `.github/workflows/agent-eval-example.yml`, `docs/CONFIG_REFERENCE.md`)**: `openai_api` supports `stream: true|false`, custom `${ENV_VAR}` `headers`, `temperature`, and `tools`; `http_agent` auto-detects `text/event-stream` / SSE prefixes and delegates to `stream_parsers.parse_response_stream()` (including `custom_sse`); added GitHub Actions Base64 `storage_state.json` injection & refresh docs.
+- **Upgraded zero-CDN HTML report (`agent_eval/core/report_html.py`)**: structured State Diff table (`Field | Before | After | Expected | Restored`), multi-turn chat bubbles, tool-call timeline, raw JSON in `<details>`, `Esc`/`←`/`→` modal navigation, `EN / 中文` toggle, and client-side filtered `.jsonl` Blob export.
+
+### Fixed
+- **Packaging deprecation warnings (`pyproject.toml`)**: migrated to SPDX `license = "MIT"` + `license-files = ["LICENSE"]` and removed the deprecated License classifier.
+
 ## [1.0.1] - 2026-12-26 (Anti-False-Green P0 Fixes, First-15-Min Onboarding & Config Reference)
 
 ### Fixed
