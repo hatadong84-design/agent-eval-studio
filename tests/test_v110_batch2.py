@@ -465,6 +465,99 @@ def test_doctor_live_smoke_timeout_includes_url_and_setup_steps_hint() -> None:
     assert "setup_steps" in msg
 
 
+def test_report_export_preserves_runnable_case_spec_for_multiturn_and_write(tmp_path: Path) -> None:
+    cases_path = tmp_path / "cases.jsonl"
+    case_write = {
+        "seq": 1,
+        "content": "Refund ORD-100",
+        "write_spec": {"target_id": "ORD-100", "expected": {"status": "refunded"}},
+        "assertions": [{"type": "readback_match", "target_id": "ORD-100", "expected": {"status": "refunded"}}],
+    }
+    case_mt = {
+        "seq": 2,
+        "turns": [
+            {"user": "Check ORD-200", "assertions": [{"type": "contains", "value": "ORD-200"}]},
+            {"user": "Do not refund ORD-200"},
+        ],
+        "assertions": [{"type": "tool_not_called", "name": "issue_refund"}],
+    }
+    cases_path.write_text(
+        json.dumps(case_write) + "\n" + json.dumps(case_mt) + "\n",
+        encoding="utf-8",
+    )
+
+    class _FakeHook:
+        source_name = "mem"
+        watch_fields = ["status"]
+
+        def __init__(self) -> None:
+            self.db = {"ORD-100": {"status": "paid"}}
+
+        def read(self, target_id: str) -> dict[str, Any]:
+            return {"ok": True, **dict(self.db[target_id])}
+
+        def read_with_poll(self, target_id: str, **_kw: Any) -> dict[str, Any]:
+            return self.read(target_id)
+
+        def restore(self, target_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+            self.db[target_id] = {k: v for k, v in snapshot.items() if k != "ok"}
+            return {"ok": True}
+
+    hook = _FakeHook()
+
+    def _agent(prompt: str, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:  # noqa: ARG001
+        if "Refund ORD-100" in prompt:
+            hook.db["ORD-100"]["status"] = "refunded"
+            return {"answer": "Refunded ORD-100", "trace": {"evidence": "trace", "toolCalls": [{"name": "issue_refund", "status": "ok"}]}}
+        return {"answer": f"Checked {prompt}", "trace": {"evidence": "trace", "toolCalls": []}}
+
+    out_html = tmp_path / "report.html"
+    summary = quick_eval.run_quick_eval(
+        dataset_path=cases_path,
+        adapter_key="python_callable",
+        target_spec=_agent,
+        allow_write=True,
+        allow_python_hooks=True,
+        state_hook=hook,
+        repeat=2,
+        out_html=out_html,
+    )
+    exported_rows = [report_html.build_runnable_case_spec(r) for r in summary["results"]]
+    re_path = tmp_path / "exported.jsonl"
+    re_path.write_text("\n".join(json.dumps(r) for r in exported_rows) + "\n", encoding="utf-8")
+    reloaded = quick_eval.load_dataset(re_path)
+    assert reloaded[0]["write_spec"] == case_write["write_spec"]
+    assert reloaded[0]["assertions"] == case_write["assertions"]
+    assert reloaded[1]["turns"] == case_mt["turns"]
+    assert reloaded[1]["assertions"] == case_mt["assertions"]
+    html = out_html.read_text(encoding="utf-8")
+    assert "Export runnable cases (.jsonl)" in html
+    assert "导出可复测用例 (.jsonl)" in html
+    assert "r.caseSpec" in html
+
+
+def test_report_html_renders_safe_inline_markdown_without_xss() -> None:
+    html = report_html.render_html_report(
+        {
+            "title": "MD Test",
+            "results": [
+                {
+                    "seq": 1,
+                    "question": "q",
+                    "answer": "**Status:** `ok` <script>alert(1)</script>",
+                    "verdict": "pass",
+                    "layer": "structural",
+                    "rule": "R09",
+                    "reason": "ok",
+                    "latencySec": 0.1,
+                }
+            ],
+        }
+    )
+    assert "function renderInlineMd(" in html
+    assert "<script>alert(1)</script>" not in html
+
+
 def test_openai_non_streaming_and_http_agent_custom_sse(monkeypatch: Any) -> None:
     seen: dict[str, Any] = {}
 

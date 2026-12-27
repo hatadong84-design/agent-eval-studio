@@ -49,6 +49,7 @@ class EvalCaseResult:
     runs: list[dict[str, Any]] = field(default_factory=list)
     pass_at_k: bool = False
     pass_all_k: bool = False
+    judge_mode: str = "rule"
 
     def to_report_row(self, *, seq: int | None = None) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -240,7 +241,14 @@ class WriteGuardSession:
         judge_model: str = "",
         judge_api_base: str = "",
         judge_api_key_env: str = "JUDGE_API_KEY",
+        default_judge_mode: str = "rule",
     ) -> None:
+        norm_default_mode = str(default_judge_mode or "rule").strip().lower()
+        if norm_default_mode not in VALID_SDK_JUDGE_MODES:
+            raise ValueError(
+                f"Unsupported default_judge_mode={default_judge_mode!r}. "
+                f"Allowed: {', '.join(sorted(VALID_SDK_JUDGE_MODES))}."
+            )
         self.allow_write = bool(allow_write)
         self.allow_python_hooks = bool(allow_python_hooks)
         self.collector = collector
@@ -248,6 +256,7 @@ class WriteGuardSession:
         self.judge_model = judge_model
         self.judge_api_base = judge_api_base
         self.judge_api_key_env = judge_api_key_env
+        self.default_judge_mode = norm_default_mode
 
     def _deny_write(self, target_id: str) -> None:
         msg = WRITE_SDK_GATE_REFUSED.format(target_id=target_id)
@@ -270,14 +279,18 @@ class WriteGuardSession:
         judge_api_key: str = "",
         eff_judge_model: str = "",
         judge_api_base: str = "",
+        sentinel_targets: list[str] | None = None,
     ) -> EvalCaseResult:
+        ws_dict: dict[str, Any] = {
+            "target_id": target_id,
+            **({"expected": expected} if expected is not None else {}),
+        }
+        if sentinel_targets:
+            ws_dict["sentinel_targets"] = list(sentinel_targets)
         case: dict[str, Any] = {
             "seq": seq,
             "content": question,
-            "write_spec": {
-                "target_id": target_id,
-                **({"expected": expected} if expected is not None else {}),
-            },
+            "write_spec": ws_dict,
         }
         if assertions:
             case["assertions"] = assertions
@@ -312,6 +325,7 @@ class WriteGuardSession:
             hook=hook,
             run_fn=_wrapped,
             max_restore_retries=max_restore_retries,
+            sentinel_targets=sentinel_targets,
         )
 
         if gres.skipped_before_send or payload is None:
@@ -391,6 +405,7 @@ class WriteGuardSession:
             trace=payload["trace"],
             pass_at_k=(verdict == "pass"),
             pass_all_k=(verdict == "pass"),
+            judge_mode=eff_judge_mode,
         )
 
     def run(
@@ -403,18 +418,19 @@ class WriteGuardSession:
         assertions: list[dict[str, Any]] | None = None,
         question: str = "",
         repeat: int = 1,
-        judge_mode: str = "rule",
+        judge_mode: str = "",
         judge_model: str = "",
         judge_api_base: str = "",
         judge_api_key_env: str = "",
         max_restore_retries: int = 3,
+        sentinel_targets: list[str] | None = None,
     ) -> EvalCaseResult:
         """Execute `action` under WriteGuard with optional `repeat` (`pass^k`) & hybrid/llm judging."""
         if not self.allow_write:
             self._deny_write(target_id)
         if repeat < 1:
             raise ValueError(f"repeat must be >= 1, got {repeat}")
-        req_mode = str(judge_mode or "").strip().lower()
+        req_mode = str(judge_mode or self.default_judge_mode or "rule").strip().lower()
         if req_mode not in VALID_SDK_JUDGE_MODES:
             raise ValueError(
                 f"Unsupported judge_mode={judge_mode!r} in WriteGuardSession. "
@@ -446,6 +462,7 @@ class WriteGuardSession:
                 judge_api_key=judge_api_key,
                 eff_judge_model=eff_judge_model,
                 judge_api_base=eff_api_base,
+                sentinel_targets=sentinel_targets,
             )
             run_results.append(one)
             if repeat > 1 and (
@@ -476,6 +493,7 @@ class WriteGuardSession:
                 runs=run_rows,
                 pass_at_k=bool(agg["passAtK"]),
                 pass_all_k=bool(agg["passAllK"]),
+                judge_mode=eff_judge_mode,
             )
 
         if self.collector is not None:
@@ -492,13 +510,22 @@ def build_sdk_summary(
     judge_mode: str = "rule",
 ) -> dict[str, Any]:
     """Build a report summary dict compatible with `render_html_report()` and `agent-eval diff`."""
+    eff_mode = str(judge_mode or "").strip().lower()
+    if eff_mode in ("", "auto"):
+        modes = {str(getattr(r, "judge_mode", "rule") or "rule").lower() for r in results}
+        if "llm" in modes:
+            eff_mode = "llm"
+        elif "hybrid" in modes:
+            eff_mode = "hybrid"
+        else:
+            eff_mode = "rule"
     rows = [r.to_report_row(seq=i) for i, r in enumerate(results, start=1)]
     return summarize_eval_results(
         rows,
         title=title,
         dataset=dataset,
         adapter=adapter,
-        judge_mode=judge_mode,
+        judge_mode=eff_mode,
         demo_sample=False,
     )
 

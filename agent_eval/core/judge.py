@@ -420,6 +420,17 @@ def _evaluate_single_assertion(
         )
 
     if kind == "readback_match":
+        if isinstance(fact_check, dict) and fact_check.get("sentinelViolations"):
+            return (
+                False,
+                _verdict(
+                    "fail",
+                    "readback",
+                    "R05",
+                    f"Sentinel mutation ({label}): {fact_check.get('reason') or fact_check['sentinelViolations']}",
+                ),
+                label,
+            )
         rb_status = str(fact_check.get("status") or "").strip().lower() if isinstance(fact_check, dict) else ""
         if rb_status == "match":
             return True, None, "readback matched"
@@ -740,6 +751,14 @@ def evaluate_run_rule(
 
     if not ans or len(ans) < 4:
         return _verdict("fail", "structural", "R05", "Answer is empty or too short to evaluate")
+
+    if isinstance(fact_check, dict) and fact_check.get("sentinelViolations"):
+        return _verdict(
+            "fail",
+            "readback",
+            "R05",
+            f"Sentinel mutation: {fact_check.get('reason') or fact_check['sentinelViolations']}",
+        )
 
     if isinstance(fact_check, dict) and fact_check.get("status") == "mismatch":
         return _verdict(

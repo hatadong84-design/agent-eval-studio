@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import email.utils
 import json
 import os
 import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable
+
+from agent_eval.core.http_retry import RETRYABLE_HTTP_CODES, parse_retry_after_sec
 
 # 硬事实与结构断言拥有一票否决权，绝不允许 LLM 翻盘
 HARD_ASSERTION_TYPES = frozenset(
@@ -28,7 +29,7 @@ HARD_ASSERTION_TYPES = frozenset(
     }
 )
 
-_RETRYABLE_HTTP_CODES = frozenset({429, 502, 503, 504})
+_RETRYABLE_HTTP_CODES = RETRYABLE_HTTP_CODES
 _SOFT_REFUSAL_LAYERS = frozenset({"security", "boundary"})
 
 
@@ -101,23 +102,7 @@ def _sanitize_untrusted_text(text: str) -> str:
     )
 
 
-def _parse_retry_after_sec(header_val: str | None, *, max_wait_sec: float = 30.0) -> float | None:
-    if not header_val:
-        return None
-    raw = str(header_val).strip()
-    if not raw:
-        return None
-    try:
-        secs = float(raw)
-        return max(0.0, min(max_wait_sec, secs))
-    except ValueError:
-        pass
-    try:
-        dt = email.utils.parsedate_to_datetime(raw)
-        delta = dt.timestamp() - time.time()
-        return max(0.0, min(max_wait_sec, delta))
-    except Exception:
-        return None
+_parse_retry_after_sec = parse_retry_after_sec
 
 
 def _summarize_fact_check(fact_check: dict[str, Any] | None) -> dict[str, Any] | None:

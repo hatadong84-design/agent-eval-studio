@@ -6,6 +6,7 @@ import base64
 import importlib.resources as importlib_resources
 import json
 import math
+import re
 import statistics
 import sys
 import time
@@ -355,7 +356,32 @@ def aggregate_repeat_rows(
         out["turns"] = lead["turns"]
     if lead.get("screenshotBase64"):
         out["screenshotBase64"] = lead["screenshotBase64"]
+    if isinstance(lead.get("caseSpec"), dict) and lead["caseSpec"]:
+        out["caseSpec"] = dict(lead["caseSpec"])
     return out
+
+
+def _extract_sanitized_case_spec(case: dict[str, Any], seq: int) -> dict[str, Any]:
+    """Extract runnable, non-secret case definition for lossless JSONL export/rerun."""
+    spec: dict[str, Any] = {"seq": int(case.get("seq") or seq)}
+    if isinstance(case.get("turns"), list) and case["turns"]:
+        spec["turns"] = case["turns"]
+    else:
+        spec["content"] = str(case.get("content") or case.get("question") or case.get("prompt") or "")
+    ws = case.get("write_spec") if isinstance(case.get("write_spec"), dict) else None
+    if ws is None and isinstance(case.get("writeSpec"), dict):
+        ws = case["writeSpec"]
+    if ws:
+        spec["write_spec"] = ws
+    fact_spec = case.get("factSpec") if isinstance(case.get("factSpec"), dict) else {}
+    asserts = case.get("assertions")
+    if not isinstance(asserts, list):
+        asserts = fact_spec.get("assertions") if isinstance(fact_spec.get("assertions"), list) else None
+    if asserts:
+        spec["assertions"] = asserts
+    if isinstance(case.get("tags"), list) and case["tags"]:
+        spec["tags"] = case["tags"]
+    return spec
 
 
 def summarize_eval_results(
@@ -474,6 +500,65 @@ def _normalize_case_turns(case: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"user": q, "assertions": []}]
 
 
+def parse_case_selector(spec: str) -> set[int]:
+    """Parse case ID selector strings like `'1,3,5-8'` or `'Q1,Q3-Q5'` into a set of ints."""
+    raw = str(spec or "").strip()
+    if not raw:
+        raise ValueError("Case selector cannot be empty")
+    seqs: set[int] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        m_range = re.match(r"^[Qq]?(\d+)\s*-\s*[Qq]?(\d+)$", token)
+        if m_range:
+            start, end = int(m_range.group(1)), int(m_range.group(2))
+            if start < 1 or end < start:
+                raise ValueError(f"Invalid case range: {token!r}")
+            seqs.update(range(start, end + 1))
+            continue
+        m_single = re.match(r"^[Qq]?(\d+)$", token)
+        if m_single:
+            val = int(m_single.group(1))
+            if val < 1:
+                raise ValueError(f"Invalid case number: {token!r}")
+            seqs.add(val)
+            continue
+        raise ValueError(f"Invalid case selector token: {token!r}")
+    if not seqs:
+        raise ValueError(f"Invalid empty case selector: {spec!r}")
+    return seqs
+
+
+def extract_failed_case_seqs(summary_path: str | Path) -> list[int]:
+    """Extract case numbers with `fail` or `unverified` verdicts from a previous summary JSON."""
+    p = Path(summary_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Previous summary JSON not found: {p}")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise ValueError(f"Invalid summary JSON (missing 'results' list): {p}")
+    out: list[int] = []
+    for idx, row in enumerate(results, start=1):
+        if isinstance(row, dict) and str(row.get("verdict") or "").lower() in ("fail", "unverified"):
+            seq = int(row.get("seq") or idx)
+            if seq not in out:
+                out.append(seq)
+    return out
+
+
+def filter_cases_by_seqs(cases: list[dict[str, Any]], selected_seqs: set[int] | list[int]) -> list[dict[str, Any]]:
+    """Filter loaded cases by explicit 1-based `seq` numbers, failing fast on unknown IDs."""
+    want = {int(s) for s in selected_seqs}
+    indexed = [(int(c.get("seq") or i), c) for i, c in enumerate(cases, start=1)]
+    available = {seq for seq, _ in indexed}
+    missing = sorted(want - available)
+    if missing:
+        raise ValueError(f"Requested case ID(s) not found in dataset: {', '.join(str(x) for x in missing)}")
+    return [c for seq, c in indexed if seq in want]
+
+
 def run_quick_eval(
     *,
     dataset_path: str | Path,
@@ -503,6 +588,8 @@ def run_quick_eval(
     quiet: bool = False,
     progress_cb: Callable[[str], None] | None = None,
     adapter_extra: dict[str, Any] | None = None,
+    case_seqs: set[int] | list[int] | None = None,
+    sentinel_targets: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute a dataset with WriteGuard, multi-turn assertions, repeat pass^k & offline HTML/JSON."""
     if repeat < 1:
@@ -518,6 +605,8 @@ def run_quick_eval(
     cases = load_dataset(dataset_path)
     if not cases:
         raise ValueError(f"Dataset is empty: {dataset_path}")
+    if case_seqs is not None:
+        cases = filter_cases_by_seqs(cases, case_seqs)
 
     active_state_hook: StateHook | None = (
         state_hook
@@ -663,6 +752,7 @@ def run_quick_eval(
             row["screenshotBase64"] = screenshot_b64
         if turns_log:
             row["turns"] = turns_log
+        row["caseSpec"] = _extract_sanitized_case_spec(case, seq)
         return row
 
     def _extract_assertions(case: dict[str, Any]) -> list[dict[str, Any]] | None:
@@ -851,6 +941,7 @@ def run_quick_eval(
                 case=case,
                 hook=active_state_hook,
                 run_fn=lambda: _exec_turns(page_obj, turns, take_shot=take_shot, has_case_assertions=bool(assertions)),
+                sentinel_targets=sentinel_targets,
             )
             if gres.skipped_before_send or payload is None:
                 return _build_case_row(

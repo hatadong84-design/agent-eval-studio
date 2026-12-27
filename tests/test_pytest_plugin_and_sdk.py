@@ -429,8 +429,11 @@ def test_f3_repeat_fail_stops_immediately_on_restore_failure() -> None:
     assert "fail-stop" in res.reason.lower()
 
 
-def test_f4_judge_mode_validation_and_turns_passthrough() -> None:
+def test_f4_judge_mode_validation_and_turns_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
     from agent_eval import AgentResponse, WriteGuardSession
+
+    for env_key in ("JUDGE_API_KEY", "LLM_API_KEY", "OPENAI_API_KEY", "JUDGE_MODEL", "LLM_MODEL", "OPENAI_MODEL"):
+        monkeypatch.delenv(env_key, raising=False)
 
     hook = _InMemoryOrderHook({"ORD-J1": {"status": "paid", "refunded_amount": 0}})
     session = WriteGuardSession(allow_write=True)
@@ -524,3 +527,83 @@ def test_ok(write_guard):
     result = pytester.runpytest("--allow-write", f"--agent-eval-report={bad_html}")
     result.assert_outcomes(passed=1)
     assert "agent-eval" in result.stdout.str().lower() or "agent-eval" in result.stderr.str().lower()
+
+
+def test_pytest_plugin_records_hybrid_judge_mode_and_omits_rule_only_warning(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_conftest_hook(pytester)
+    monkeypatch.setenv("JUDGE_API_KEY", "placeholder")
+    monkeypatch.setenv("JUDGE_MODEL", "judge-test-model")
+    pytester.makepyfile(
+        """
+import json
+import pytest
+from conftest import MemHook
+import agent_eval.sdk as sdk_mod
+
+@pytest.mark.agent_write
+def test_hybrid_mode(write_guard, monkeypatch):
+    monkeypatch.setattr(
+        sdk_mod,
+        "call_llm_rubric_judge",
+        lambda **kw: {
+            "auto_verdict": "pass",
+            "auto_layer": "semantic",
+            "auto_rule": "LLM",
+            "auto_reason": "judge pass",
+        },
+    )
+    hook = MemHook({"ORD-H1": {"status": "paid", "amount": 10}})
+    def act():
+        hook.db["ORD-H1"]["status"] = "refunded"
+        return "Refunded ORD-H1"
+    res = write_guard.run(
+        hook=hook,
+        target_id="ORD-H1",
+        action=act,
+        expected={"status": "refunded"},
+        assertions=[{"type": "llm_rubric", "rubric": "confirms refund"}],
+    )
+    assert res.verdict == "pass"
+"""
+    )
+    out_json = pytester.path / "out.json"
+    out_html = pytester.path / "out.html"
+    result = pytester.runpytest(
+        "--allow-write",
+        "--agent-eval-judge=hybrid",
+        f"--agent-eval-json={out_json}",
+        f"--agent-eval-report={out_html}",
+    )
+    result.assert_outcomes(passed=1)
+    import json
+
+    summary = json.loads(out_json.read_text(encoding="utf-8"))
+    assert summary["judgeMode"] == "hybrid"
+    assert summary["ruleOnlyWarning"] == ""
+    assert "Rule-only mode" not in out_html.read_text(encoding="utf-8")
+
+
+def test_pytest_plugin_loads_dotenv_without_overriding_existing_env(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AGENT_EVAL_TEST_DOTENV_A", raising=False)
+    monkeypatch.setenv("AGENT_EVAL_TEST_DOTENV_B", "from_env")
+    (pytester.path / ".env").write_text(
+        "AGENT_EVAL_TEST_DOTENV_A=from_dotenv\nAGENT_EVAL_TEST_DOTENV_B=from_dotenv\n",
+        encoding="utf-8",
+    )
+    pytester.makepyfile(
+        """
+import os
+
+def test_dotenv_loaded():
+    assert os.environ.get("AGENT_EVAL_TEST_DOTENV_A") == "from_dotenv"
+    assert os.environ.get("AGENT_EVAL_TEST_DOTENV_B") == "from_env"
+"""
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(passed=1)

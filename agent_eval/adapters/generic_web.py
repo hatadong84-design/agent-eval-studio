@@ -39,6 +39,7 @@ DEFAULT_GENERIC_SELECTORS: dict[str, Any] = {
     },
     "setup_steps": [],
     "chat": {
+        "frame_selector": "",
         "input_selector": "textarea",
         "send_selector": 'button[type="submit"]',
         "assistant_message_selector": ".assistant-message",
@@ -145,12 +146,20 @@ class GenericWebAdapter(SiteAdapter):
             except Exception:
                 pass
 
+    def _chat_scope(self, page: Any) -> Any:
+        """Return iframe Locator scope when `chat.frame_selector` is set, else the main page."""
+        chat = self.profile.get("chat") or {}
+        frame_sel = str(chat.get("frame_selector") or self.profile.get("frame_selector") or "").strip()
+        if frame_sel and page is not None and hasattr(page, "frame_locator"):
+            return page.frame_locator(frame_sel)
+        return page
+
     def _is_pending(self, page: Any, cur_text: str) -> bool:
         chat = self.profile.get("chat") or {}
         think_sel = str(chat.get("thinking_selector") or "").strip()
         if think_sel and page is not None:
             try:
-                loc = page.locator(think_sel)
+                loc = self._chat_scope(page).locator(think_sel)
                 if loc.count() > 0 and loc.first.is_visible():
                     return True
             except Exception:
@@ -229,9 +238,14 @@ class GenericWebAdapter(SiteAdapter):
         login_cfg = self.profile["login"]
         page.goto(config.base_url, wait_until="domcontentloaded", timeout=min(config.timeout_ms, 30_000))
         ready_sel = login_cfg.get("ready_selector", "")
-        if ready_sel and page.locator(ready_sel).count() > 0 and page.locator(ready_sel).first.is_visible():
-            self._check_auth_wall(page)
-            return True
+        scope = self._chat_scope(page)
+        if ready_sel:
+            if page.locator(ready_sel).count() > 0 and page.locator(ready_sel).first.is_visible():
+                self._check_auth_wall(page)
+                return True
+            if scope is not page and scope.locator(ready_sel).count() > 0 and scope.locator(ready_sel).first.is_visible():
+                self._check_auth_wall(page)
+                return True
 
         if not (config.login_user or config.login_pass):
             self._check_auth_wall(page)
@@ -243,7 +257,10 @@ class GenericWebAdapter(SiteAdapter):
         if login_cfg.get("submit_selector") and (config.login_user or config.login_pass):
             page.locator(login_cfg["submit_selector"]).first.click()
         if ready_sel:
-            page.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
+            if scope is not page:
+                scope.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
+            else:
+                page.locator(ready_sel).first.wait_for(state="visible", timeout=20_000)
         self._check_auth_wall(page)
         return True
 
@@ -479,7 +496,7 @@ class GenericWebAdapter(SiteAdapter):
             if isinstance(exclude_sels, list)
             else []
         )
-        loc = page.locator(msg_sel)
+        loc = self._chat_scope(page).locator(msg_sel)
         cnt = loc.count()
         if cnt <= 0:
             return 0, ""
@@ -643,20 +660,22 @@ class GenericWebAdapter(SiteAdapter):
         self._captured_ws_urls.clear()
         self._last_trace = {}
 
-        page.locator(input_sel).first.fill(prompt)
+        scope = self._chat_scope(page)
+        scope.locator(input_sel).first.fill(prompt)
         send_sel = chat.get("send_selector")
-        if send_sel and page.locator(send_sel).count() > 0:
-            page.locator(send_sel).first.click()
+        if send_sel and scope.locator(send_sel).count() > 0:
+            scope.locator(send_sel).first.click()
         else:
-            page.locator(input_sel).first.press("Enter")
+            scope.locator(input_sel).first.press("Enter")
         self._turn_index += 1
 
     def wait_for_response(self, page: Any, timeout_ms: int) -> None:
         chat = self.profile["chat"]
         stop_sel = chat.get("stop_selector")
         grace_ms = max(100, int(chat.get("stop_grace_ms") or 1500))
+        scope = self._chat_scope(page)
         if stop_sel:
-            loc = page.locator(stop_sel)
+            loc = scope.locator(stop_sel)
             saw_stop = False
             try:
                 loc.first.wait_for(state="visible", timeout=min(grace_ms, timeout_ms))
@@ -670,7 +689,7 @@ class GenericWebAdapter(SiteAdapter):
                     pass
         done_sel = chat.get("done_selector")
         if done_sel:
-            page.locator(done_sel).first.wait_for(state="attached", timeout=timeout_ms)
+            scope.locator(done_sel).first.wait_for(state="attached", timeout=timeout_ms)
             self._finalize_captured_trace()
             return
 

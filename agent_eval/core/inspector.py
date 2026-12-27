@@ -116,35 +116,49 @@ def _write_draft_files(
     storage_state_path: str,
     include_dom_only_example: bool,
     force: bool = False,
+    frame_selector: str = "",
+    drawer_click_hint: str = "",
 ) -> dict[str, list[str]]:
     outcomes: dict[str, list[str]] = {"written": [], "overwritten": [], "skipped": []}
+
+    chat_section: dict[str, Any] = {
+        "input_selector": sels.get("input_selector") or "textarea",
+        "send_selector": str(sels.get("send_selector") or ""),
+        "assistant_message_selector": sels.get("assistant_message_selector") or ".assistant-message",
+        "stop_selector": sels.get("stop_selector") or "",
+        "exclude_selectors": [],
+        "thinking_selector": "",
+        "pending_text_patterns": [],
+        "idle_wait_ms": 2500,
+        "poll_interval_ms": 300,
+    }
+    if frame_selector:
+        chat_section["frame_selector"] = frame_selector
 
     site_profile: dict[str, Any] = {
         "login": {
             "ready_selector": sels.get("input_selector") or "textarea, [contenteditable='true']",
         },
-        "chat": {
-            "input_selector": sels.get("input_selector") or "textarea",
-            "send_selector": str(sels.get("send_selector") or ""),
-            "assistant_message_selector": sels.get("assistant_message_selector") or ".assistant-message",
-            "stop_selector": sels.get("stop_selector") or "",
-            "exclude_selectors": [],
-            "thinking_selector": "",
-            "pending_text_patterns": [],
-            "idle_wait_ms": 2500,
-            "poll_interval_ms": 300,
-        },
+        "chat": chat_section,
         "sse": {
             "url_pattern": url_pattern,
             "protocol": profile_protocol,
         },
     }
+    sp_text = yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True)
+    if drawer_click_hint:
+        sp_text += (
+            "\n# Hint: a click was recorded before typing (e.g. floating AI button / drawer toggle).\n"
+            "# Uncomment `setup_steps` below if headless runs need to open the chat panel first:\n"
+            "# setup_steps:\n"
+            "#   - action: click\n"
+            f"#     selector: {json.dumps(drawer_click_hint)}\n"
+            "#   - action: wait\n"
+            f"#     selector: {json.dumps(chat_section['input_selector'])}\n"
+            "#     timeout_ms: 15000\n"
+        )
     sp_path = out_dir / "site-profile.yaml"
-    sp_state = _write_with_guard(
-        sp_path,
-        yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True),
-        force=force,
-    )
+    sp_state = _write_with_guard(sp_path, sp_text, force=force)
     outcomes[sp_state].append(sp_path.name)
 
     cfg_draft: dict[str, Any] = {
@@ -236,7 +250,7 @@ _INSPECT_LISTENER_JS = """() => {
     }
     return out;
   }
-  const state = { inputSelector: '', sendSelector: '', beforeSnapshot: snapshotDom(), lastUserText: '' };
+  const state = { inputSelector: '', sendSelector: '', preInputClickSelector: '', beforeSnapshot: snapshotDom(), lastUserText: '' };
   document.addEventListener('input', ev => {
     const t = ev.target;
     if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable)) {
@@ -252,7 +266,11 @@ _INSPECT_LISTENER_JS = """() => {
   }, true);
   document.addEventListener('click', ev => {
     const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], input[type="submit"]') : null;
-    if (btn) state.sendSelector = buildSelector(btn);
+    if (btn) {
+      const sel = buildSelector(btn);
+      if (!state.inputSelector) state.preInputClickSelector = sel;
+      state.sendSelector = sel;
+    }
   }, true);
   window.__aesInspectState = state;
   window.__aesSnapshotDom = snapshotDom;
@@ -385,6 +403,27 @@ def merge_selector_probes(
     return selectors, sources
 
 
+def detect_iframe_selector(frames_info: list[dict[str, Any]]) -> str:
+    """Pick a stable CSS selector for the first iframe containing a chat input element."""
+    for info in frames_info or []:
+        if not isinstance(info, dict) or not info.get("has_input"):
+            continue
+        fid = str(info.get("id") or "").strip()
+        if fid:
+            return f"iframe#{fid}"
+        fname = str(info.get("name") or "").strip()
+        if fname:
+            return f'iframe[name="{fname}"]'
+        fsrc = str(info.get("src") or "").strip()
+        if fsrc:
+            parsed = urllib.parse.urlparse(fsrc)
+            frag = parsed.path or fsrc
+            if frag:
+                return f'iframe[src*="{frag}"]'
+        return "iframe"
+    return ""
+
+
 def build_inspect_outputs(
     *,
     out_dir: Path,
@@ -396,6 +435,8 @@ def build_inspect_outputs(
     storage_state_path: str = "",
     force: bool = False,
     entry_url: str = "",
+    frame_selector: str = "",
+    drawer_click_hint: str = "",
 ) -> dict[str, Any]:
     """Write inspect artifacts from captured traffic & DOM hints.
 
@@ -429,6 +470,10 @@ def build_inspect_outputs(
         }
         if entry_url and entry_url != target_url:
             report["entryUrl"] = entry_url
+        if frame_selector:
+            report["frameSelector"] = frame_selector
+        if drawer_click_hint:
+            report["drawerClickHint"] = drawer_click_hint
         (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         outcomes = _write_draft_files(
             out_dir=out_dir,
@@ -439,6 +484,8 @@ def build_inspect_outputs(
             storage_state_path=storage_state_path,
             include_dom_only_example=True,
             force=force,
+            frame_selector=frame_selector,
+            drawer_click_hint=drawer_click_hint,
         )
         report["files"] = outcomes
         return report
@@ -481,6 +528,10 @@ def build_inspect_outputs(
     }
     if entry_url and entry_url != target_url:
         report["entryUrl"] = entry_url
+    if frame_selector:
+        report["frameSelector"] = frame_selector
+    if drawer_click_hint:
+        report["drawerClickHint"] = drawer_click_hint
     (out_dir / "inspect-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     outcomes = _write_draft_files(
@@ -492,9 +543,36 @@ def build_inspect_outputs(
         storage_state_path=storage_state_path,
         include_dom_only_example=degrade_to_dom_only,
         force=force,
+        frame_selector=frame_selector,
+        drawer_click_hint=drawer_click_hint,
     )
     report["files"] = outcomes
     return report
+
+
+def collect_pending_responses(
+    pending_responses: list[Any],
+    *,
+    max_bytes: int = 2_000_000,
+) -> list[dict[str, Any]]:
+    """Read captured Playwright response bodies outside event callbacks with fault isolation."""
+    captures: list[dict[str, Any]] = []
+    for resp in pending_responses:
+        try:
+            ct = str((resp.headers or {}).get("content-type") or "")
+            body = resp.text()
+            if body and len(body) <= max_bytes:
+                captures.append(
+                    {
+                        "url": str(resp.url),
+                        "status": int(resp.status),
+                        "content_type": ct,
+                        "body": body,
+                    }
+                )
+        except Exception:
+            continue
+    return captures
 
 
 def run_interactive_inspect(
@@ -515,7 +593,7 @@ def run_interactive_inspect(
         ) from exc
 
     target_dir = out_dir or Path.cwd()
-    http_captures: list[dict[str, Any]] = []
+    pending_responses: list[Any] = []
     ws_urls: list[str] = []
     storage_rel = ""
 
@@ -537,11 +615,7 @@ def run_interactive_inspect(
                     return
                 if req.resource_type not in ("fetch", "xhr", "eventsource"):
                     return
-                body = resp.text()
-                if body and len(body) <= 2_000_000:
-                    http_captures.append(
-                        {"url": str(resp.url), "status": int(resp.status), "content_type": ct, "body": body}
-                    )
+                pending_responses.append(resp)
             except Exception:
                 return
 
@@ -558,7 +632,7 @@ def run_interactive_inspect(
             storage_rel = ".agent-eval/storage_state.json"
             print(f"   Saved session to {state_path} (DO NOT commit to git).")
 
-        http_captures.clear()
+        pending_responses.clear()
         ws_urls.clear()
         # 注入轻量只读监听脚本并采集发送前 DOM 快照
         try:
@@ -566,6 +640,7 @@ def run_interactive_inspect(
         except Exception:
             pass
         input("2) Send ONE test message in the browser, wait for the reply to finish, then press Enter... ")
+        http_captures = collect_pending_responses(pending_responses)
 
         heuristic_sels = page.evaluate(
             """() => {
@@ -595,6 +670,7 @@ def run_interactive_inspect(
                 """() => ({
                     input_selector: (window.__aesInspectState && window.__aesInspectState.inputSelector) || '',
                     send_selector: (window.__aesInspectState && window.__aesInspectState.sendSelector) || '',
+                    pre_input_click: (window.__aesInspectState && window.__aesInspectState.preInputClickSelector) || '',
                     last_user_text: (window.__aesInspectState && window.__aesInspectState.lastUserText) || '',
                     before_snapshot: (window.__aesInspectState && window.__aesInspectState.beforeSnapshot) || [],
                     after_snapshot: window.__aesSnapshotDom ? window.__aesSnapshotDom() : [],
@@ -602,6 +678,24 @@ def run_interactive_inspect(
             )
         except Exception:
             probe_payload = {}
+        detected_frame_sel = ""
+        if not (probe_payload.get("input_selector") or heuristic_sels.get("input_selector")):
+            frames_info: list[dict[str, Any]] = []
+            try:
+                frames_info = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('iframe')).map(f => {
+                        let has_input = false;
+                        try {
+                            const doc = f.contentDocument;
+                            has_input = Boolean(doc && doc.querySelector('textarea, [contenteditable="true"]'));
+                        } catch (_) {}
+                        return { id: f.id || '', name: f.getAttribute('name') || '', src: f.getAttribute('src') || '', has_input };
+                    })"""
+                )
+            except Exception:
+                frames_info = []
+            detected_frame_sel = detect_iframe_selector(frames_info)
+        drawer_hint = str(probe_payload.get("pre_input_click") or "").strip()
         dom_diff = diff_dom_snapshots(
             probe_payload.get("before_snapshot") or [],
             probe_payload.get("after_snapshot") or [],
@@ -630,6 +724,8 @@ def run_interactive_inspect(
         selector_sources=selector_sources,
         storage_state_path=storage_rel,
         force=force,
+        frame_selector=detected_frame_sel,
+        drawer_click_hint=drawer_hint,
     )
     files = report.get("files") or {}
     if report["status"] == "unsupported":

@@ -49,6 +49,7 @@ UNVERIFIED_REASON_LABELS: dict[str, str] = {
     "runtime_error": "Execution/browser runtime error",
     "needs_human_review": "Borderline case escalated for human review",
     "auth_session_expired": "Authenticated session expired or redirected to login wall",
+    "target_lock_timeout": "Timed out acquiring target-level concurrency lock (fail-closed, prompt skipped)",
 }
 
 VERDICT_LABELS: dict[str, str] = {

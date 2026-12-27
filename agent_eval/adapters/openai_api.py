@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import Any
 
 from agent_eval.adapters.base import AdapterConfig, SiteAdapter
 from agent_eval.core.config import expand_env_vars
+from agent_eval.core.http_retry import urlopen_with_retry
 
 
 class OpenAiApiAdapter(SiteAdapter):
@@ -49,6 +51,8 @@ class OpenAiApiAdapter(SiteAdapter):
         )
         self.temperature = config.extra.get("temperature")
         self.tools = config.extra.get("tools")
+        self.max_retries = max(0, int(config.extra.get("max_retries", 2)))
+        self._sleep_fn = config.extra.get("_sleep_fn", time.sleep)
         self._last_answer = ""
         self._last_trace: dict[str, Any] = {}
         self._history: list[dict[str, Any]] = []
@@ -262,12 +266,15 @@ class OpenAiApiAdapter(SiteAdapter):
         if self.api_key and "Authorization" not in headers:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
         timeout_sec = max(10.0, self.config.timeout_ms / 1000.0)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                ct = str(resp.headers.get("Content-Type") or "").lower()
-                raw_text = resp.read().decode("utf-8", errors="replace")
+            resp_headers, raw_text = urlopen_with_retry(
+                lambda: urllib.request.Request(endpoint, data=body, headers=headers, method="POST"),
+                timeout=timeout_sec,
+                max_retries=self.max_retries,
+                sleep_fn=self._sleep_fn,
+            )
+            ct = resp_headers.get("content-type", "").lower()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:300]
             raise RuntimeError(f"HTTP {exc.code} from {endpoint}: {detail}") from exc

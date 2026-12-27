@@ -129,6 +129,7 @@ def default_config() -> dict[str, Any]:
         "state": {
             "allow_write": False,
             "hooks": None,
+            "sentinel_targets": [],
         },
         "doctor": {
             "smoke_prompt": "ping",

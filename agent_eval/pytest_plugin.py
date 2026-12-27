@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import sys
 import warnings
+from pathlib import Path
 
 import pytest
 
+from agent_eval.core.config import load_dotenv_if_present
 from agent_eval.core.messages import PYTEST_WRITE_GATE_REFUSED
 from agent_eval.sdk import EvalCaseResult, WriteGuardSession, build_sdk_summary, write_sdk_reports
 
@@ -28,6 +30,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Trust and execute local Python hooks during assertions or state checks.",
     )
     group.addoption(
+        "--agent-eval-judge",
+        action="store",
+        default="",
+        metavar="MODE",
+        help="Default judge mode for write_guard fixture (auto|hybrid|llm|rule).",
+    )
+    group.addoption(
         "--agent-eval-report",
         action="store",
         default="",
@@ -44,6 +53,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    root_dotenv = Path(str(config.rootpath)) / ".env"
+    if load_dotenv_if_present(root_dotenv) is None:
+        load_dotenv_if_present()
     config.addinivalue_line(
         "markers",
         "agent_write: marks tests that mutate external state and require --allow-write (fail-closed by default).",
@@ -67,6 +79,7 @@ def write_guard(request: pytest.FixtureRequest) -> WriteGuardSession:
     """Fixture providing a WriteGuardSession bound to pytest CLI flags and session reporting."""
     config = request.config
     collector = config.stash.setdefault(_RESULTS_KEY, [])
+    default_judge = str(config.getoption("--agent-eval-judge") or "").strip().lower() or "rule"
 
     def _fail_closed(msg: str) -> None:
         pytest.fail(PYTEST_WRITE_GATE_REFUSED.format(msg=msg), pytrace=False)
@@ -76,6 +89,7 @@ def write_guard(request: pytest.FixtureRequest) -> WriteGuardSession:
         allow_python_hooks=bool(config.getoption("--allow-python-hooks")),
         collector=collector,
         on_permission_denied=_fail_closed,
+        default_judge_mode=default_judge,
     )
 
 
@@ -88,7 +102,14 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:  # n
     collector = config.stash.get(_RESULTS_KEY, [])
     if not collector:
         return
-    summary = build_sdk_summary(collector, dataset="pytest", adapter="pytest_write_guard", judge_mode="rule")
+    modes = {str(getattr(r, "judge_mode", "rule") or "rule").lower() for r in collector}
+    effective_mode = "llm" if "llm" in modes else ("hybrid" if "hybrid" in modes else "rule")
+    summary = build_sdk_summary(
+        collector,
+        dataset="pytest",
+        adapter="pytest_write_guard",
+        judge_mode=effective_mode,
+    )
     try:
         write_sdk_reports(summary, out_html=out_html or None, out_json=out_json or None)
     except OSError as exc:

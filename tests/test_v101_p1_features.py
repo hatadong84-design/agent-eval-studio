@@ -243,3 +243,40 @@ def test_default_rules_expanded_bilingual_refusal_keywords() -> None:
             assertions=[{"type": "security_refusal"}],
         )
         assert verdict["auto_verdict"] == "pass", f"expected pass for: {ans!r}, got {verdict}"
+
+
+def test_doctor_flags_unresolved_env_placeholders_and_example_urls(tmp_path: Path) -> None:
+    oa_dir = tmp_path / "oa"
+    scaffold_project(template="openai", out_dir=oa_dir)
+    res_oa = run_doctor(config_path=oa_dir / "agent-eval.yaml", env={})
+    assert res_oa["ok"] is False
+    assert any(c["status"] == "FAIL" and "LLM_MODEL" in c["detail"] for c in res_oa["checks"])
+
+    # judge.mode == "auto" -> WARN; judge.mode == "hybrid" -> FAIL
+    ds = tmp_path / "c.jsonl"
+    ds.write_text('{"seq":1,"content":"hi"}\n', encoding="utf-8")
+    for mode, expected_status in (("auto", "WARN"), ("hybrid", "FAIL")):
+        cfg_p = tmp_path / f"judge_{mode}.yaml"
+        cfg_p.write_text(
+            "version: 1\n"
+            "target:\n"
+            "  adapter: mock\n"
+            f"dataset: {ds.as_posix()}\n"
+            "judge:\n"
+            f"  mode: {mode}\n"
+            '  model: "${JUDGE_MODEL}"\n',
+            encoding="utf-8",
+        )
+        res_j = run_doctor(config_path=cfg_p, env={})
+        assert any(
+            c["status"] == expected_status and "JUDGE_MODEL" in c["detail"]
+            for c in res_j["checks"]
+        ), f"mode={mode} checks={res_j['checks']}"
+
+    web_dir = tmp_path / "web"
+    scaffold_project(template="web", out_dir=web_dir)
+    res_web = run_doctor(config_path=web_dir / "agent-eval.yaml", env={})
+    assert any(
+        c["status"] == "WARN" and "your-agent.example.com" in c["detail"]
+        for c in res_web["checks"]
+    )

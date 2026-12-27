@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.1.1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.0-green.svg)](./CHANGELOG.md)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [配置速查手册](./docs/CONFIG_REFERENCE.md) · [架构与权衡](./ARCHITECTURE.md) · [基准校准与消融](./docs/BENCHMARK.md) · [真实 LLM 实证](./examples/real-tool-agent-pytest/README.md) · [更新日志](./CHANGELOG.md)
 
@@ -71,7 +71,8 @@ agent-eval diff ./baseline.json ./current.json --out-md ./diff.md --fail-on-regr
 
 ## 已知局限（Limitations）
 
-- **同一 `target_id` 禁止 `pytest -n`（`pytest-xdist`）并发**：并发写入同一个目标会导致写前快照与回滚相互覆盖；请为并发用例分配隔离 ID 或顺序执行（`v1.1` 规划目标级互斥锁）。
+- **本地目标级互斥锁（支持 `pytest -n` 并发）**：`WriteGuard` 按 `target_id` 自动加跨线程/跨进程文件锁（`.agent-eval/locks/*.lock`，超时 fail-closed 标为 `unverified: target_lock_timeout`）；若多机分布式并发，仍建议分配隔离 ID。
+- **防误伤哨兵（`sentinel_targets`）与 `iframe` 穿透（`chat.frame_selector`）**：支持监控相邻哨兵记录防止顺手改坏隔壁数据（`fail: R05` 并自动回滚），也支持低代码/门户嵌套的 `iframe` 对话窗。
 - **不可逆外部副作用须用隔离沙盒**：真实短信、邮件、打款无法通过 `StateHooks.restore` 撤销，务必在隔离测试账号或沙盒执行写测试。
 - **`dom_only` 不验证轨迹断言**：遇 WebSocket 或未知流自动降级为 `dom_only`，只核验 DOM 回答、后门 `StateHooks` 与 `llm_rubric`，轨迹断言一律返回 `unverified (capture_unsupported)`。
 - **`rule-only` 准确率边界**：在 [36 题跨家族盲评校准集](./docs/BENCHMARK.md) 中，纯规则判分 `fail` 类假通过率为 **`3/12 (25.0%)`**；开放语义题请配置 `JUDGE_BASE_URL` + `JUDGE_API_KEY` + `JUDGE_MODEL` 启用 `hybrid` 模式。

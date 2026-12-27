@@ -12,6 +12,7 @@ from typing import Any
 
 from agent_eval.adapters.base import AdapterConfig, SiteAdapter
 from agent_eval.core.config import expand_env_vars
+from agent_eval.core.http_retry import urlopen_with_retry
 from agent_eval.core.state_hooks import get_by_dot_path
 from agent_eval.core.stream_parsers import parse_response_stream
 
@@ -71,6 +72,8 @@ class HttpAgentAdapter(SiteAdapter):
             if isinstance(raw_hosts, list) and len(raw_hosts) > 0
             else None
         )
+        self.max_retries = max(0, int(http_cfg.get("max_retries", extra.get("max_retries", 2))))
+        self._sleep_fn = extra.get("_sleep_fn", time.sleep)
         self._session_id = ""
         self._history: list[dict[str, Any]] = []
         self._last_answer = ""
@@ -121,13 +124,17 @@ class HttpAgentAdapter(SiteAdapter):
             history=active_history,
         )
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if self.method in ("POST", "PUT", "PATCH") else None
-        req = urllib.request.Request(url, data=data, headers=headers, method=self.method)
         timeout_sec = max(5.0, self.config.timeout_ms / 1000.0)
         opener = urllib.request.build_opener(_NoRedirectHandler) if self.allowed_hosts is not None else urllib.request.build_opener()
         try:
-            with opener.open(req, timeout=timeout_sec) as resp:
-                ct = str(resp.headers.get("Content-Type") or "").lower()
-                raw_text = resp.read().decode("utf-8", errors="replace")
+            resp_headers, raw_text = urlopen_with_retry(
+                lambda: urllib.request.Request(url, data=data, headers=headers, method=self.method),
+                opener=opener.open,
+                timeout=timeout_sec,
+                max_retries=self.max_retries,
+                sleep_fn=self._sleep_fn,
+            )
+            ct = resp_headers.get("content-type", "").lower()
         except urllib.error.HTTPError as exc:
             if 300 <= int(exc.code) < 400 and self.allowed_hosts is not None:
                 raise ValueError(

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.1.1-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.0-green.svg)](./CHANGELOG.md)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Config Reference](./docs/CONFIG_REFERENCE.md) · [Architecture](./ARCHITECTURE.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Real LLM Proof](./examples/real-tool-agent-pytest/README.md) · [Changelog](./CHANGELOG.md)
 
@@ -153,7 +153,9 @@ Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-
 
 ## Limitations
 
-- **No concurrent `pytest-xdist` on the same `target_id`**: Running `pytest -n` against a shared `target_id` can interleave pre-write snapshots and restores. Use isolated target IDs or run stateful tests sequentially (`v1.1` will add target-level mutex locks).
+- **Local target-level mutex lock (`pytest -n`)**: `WriteGuard` acquires a cross-thread and cross-process file lock per `target_id` (`.agent-eval/locks/*.lock`, failing closed as `unverified: target_lock_timeout`), making local parallel runs safe. For multi-host distributed workers, use isolated target IDs or external coordination.
+- **Collateral mutation detection (`sentinel_targets`)**: Configure `state.sentinel_targets` or `write_spec.sentinel_targets` to guard adjacent records against unintended side effects (`fail: R05` + automatic compensating restore).
+- **Embedded `iframe` UIs (`chat.frame_selector`)**: `generic_web` routes chat interactions through `page.frame_locator(frame_selector)` while keeping auth-wall checks and screenshots on the outer page.
 - **Irreversible external side effects require isolated sandboxes**: Real SMS/emails or live financial transfers cannot be compensated by `StateHooks.restore`; always point write tests at isolated staging accounts or sandboxes.
 - **No WebSocket frame interception**: WS-only UIs run in Tier 0 `dom_only` mode (DOM reply + `StateHooks` readback + `llm_rubric`); trajectory assertions fail closed as `unverified (capture_unsupported)`.
 - **Rule-only accuracy boundary**: On our [36-case blind calibration set](./docs/BENCHMARK.md), deterministic rules alone had a **3/12 (25.0%) fail false-pass rate** (and can miss open-ended paraphrases outside the built-in keyword lists). Configure `JUDGE_BASE_URL` + `JUDGE_API_KEY` + `JUDGE_MODEL` for `hybrid` verification.

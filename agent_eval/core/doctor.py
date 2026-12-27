@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_eval.adapters import AdapterConfig, create_adapter
-from agent_eval.core.config import ConfigError, discover_default_config, expand_env_vars, load_config
+from agent_eval.core.config import ENV_VAR_RE, ConfigError, discover_default_config, expand_env_vars, load_config
 from agent_eval.core.quick_eval import load_dataset, resolve_preset_path
 from agent_eval.core.state_hooks import create_state_hook, extract_fields
 from agent_eval.core.write_guard import extract_write_spec
@@ -29,6 +29,24 @@ def _format_live_smoke_error(exc: Exception, *, current_url: str = "") -> str:
             "setup_steps in site-profile.yaml."
         )
     return msg
+
+
+def _find_unresolved_env_vars(obj: Any, prefix: str = "") -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    if isinstance(obj, str):
+        for var in ENV_VAR_RE.findall(obj):
+            found.append((prefix or "<root>", var))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            found.extend(_find_unresolved_env_vars(item, f"{prefix}[{idx}]"))
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            path = f"{prefix}.{k}" if prefix else str(k)
+            found.extend(_find_unresolved_env_vars(v, path))
+    return found
+
+
+_EXAMPLE_PLACEHOLDER_HOSTS = ("your-agent.example.com", "example.com", "example.invalid")
 
 
 def run_doctor(
@@ -64,8 +82,43 @@ def run_doctor(
         _add_check(checks, "FAIL", "config", str(exc))
         return {"ok": False, "checks": checks}
 
-    # Check unresolved ${ENV_VAR} placeholders
+    # Check unresolved ${ENV_VAR} placeholders across target, judge & state.hooks
     target = cfg["target"]
+    target_missing = _find_unresolved_env_vars(target, "target")
+    if target_missing:
+        desc = ", ".join(f"{p}=${{{v}}}" for p, v in target_missing)
+        _add_check(checks, "FAIL", "env.target", f"Unresolved environment variable(s) in target: {desc}")
+
+    judge_cfg = cfg.get("judge") if isinstance(cfg.get("judge"), dict) else {}
+    judge_missing = _find_unresolved_env_vars(judge_cfg, "judge")
+    if judge_missing:
+        desc = ", ".join(f"{p}=${{{v}}}" for p, v in judge_missing)
+        j_mode = str(judge_cfg.get("mode") or "auto").strip().lower()
+        if j_mode in ("hybrid", "llm"):
+            _add_check(checks, "FAIL", "env.judge", f"Unresolved environment variable(s) for judge mode={j_mode}: {desc}")
+        else:
+            _add_check(
+                checks,
+                "WARN",
+                "env.judge",
+                f"Unresolved environment variable(s) in judge ({desc}); judge.mode=auto will fall back to rule-only.",
+            )
+
+    hooks_cfg = (cfg.get("state") or {}).get("hooks")
+    if hooks_cfg:
+        hooks_missing = _find_unresolved_env_vars(hooks_cfg, "state.hooks")
+        if hooks_missing:
+            desc = ", ".join(f"{p}=${{{v}}}" for p, v in hooks_missing)
+            _add_check(checks, "FAIL", "env.state_hooks", f"Unresolved environment variable(s) in state.hooks: {desc}")
+
+    base_url_low = str(target.get("base_url") or "").strip().lower()
+    if base_url_low and any(host in base_url_low for host in _EXAMPLE_PLACEHOLDER_HOSTS):
+        _add_check(
+            checks,
+            "WARN",
+            "target.base_url",
+            f"target.base_url uses example placeholder URL ({target.get('base_url')}); replace it with your real endpoint.",
+        )
     ds_path = str(cfg.get("dataset") or "").strip()
     if ds_path:
         try:
@@ -142,7 +195,7 @@ def run_doctor(
                     extra["base_dir"] = str(base_dir)
             if target.get("http") is not None:
                 extra["http"] = target["http"]
-            for k in ("stream", "headers", "temperature", "tools", "system_prompt"):
+            for k in ("stream", "headers", "temperature", "tools", "system_prompt", "max_retries"):
                 if k in target and target[k] is not None:
                     extra.setdefault(k, target[k])
             adapter_key = str(target["adapter"])

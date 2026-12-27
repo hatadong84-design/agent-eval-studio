@@ -2,6 +2,22 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.2.0] - 2026-12-27 (Developer Workflow, Resilience, Target Locks, `iframe` & Sentinel Guards)
+
+### Added
+- **Case filtering & fast failure reruns (`agent_eval/cli.py`, `agent_eval/core/quick_eval.py`)**: added `--cases` (e.g. `1,3,5-8` / `Q1,Q3`) and `--rerun-failed <prev-summary.json>` (exits `0` cleanly when no `fail`/`unverified` cases remain; exits `2` on unknown IDs).
+- **Shared HTTP 429/5xx retry helper (`agent_eval/core/http_retry.py`)**: extracted pure-stdlib exponential backoff honoring `Retry-After` and wired it into `openai_api.py`, `http_agent.py`, and `llm_judge.py` (configurable via `target.max_retries`, default `2`, `0` to disable; never retries `4xx`/`3xx`).
+- **Target-level cross-process mutex lock (`agent_eval/core/write_guard.py`)**: added cross-thread + cross-process `target_lock()` (Windows `msvcrt.locking` / POSIX `fcntl.flock`) wrapping `snapshot → run → readback → restore` in `execute_with_write_guard()`, failing closed as `unverified: target_lock_timeout`.
+- **`iframe` penetration & drawer-click hints (`agent_eval/adapters/generic_web.py`, `agent_eval/core/inspector.py`)**: added `chat.frame_selector` using `page.frame_locator(...)` (keeping auth-wall checks and screenshots on the outer page), auto-detection of same-origin chat iframes, and commented `setup_steps` drawer-click hints in generated `site-profile.yaml`.
+- **Collateral mutation sentinel checks (`agent_eval/core/write_guard.py`, `agent_eval/core/judge.py`, `agent_eval/sdk.py`)**: added `sentinel_targets` (case-level `write_spec.sentinel_targets` and global `state.sentinel_targets`) to detect unintended mutations on neighboring records (`fail: R05`) and automatically restore them (failing closed as `unverified: write_restore_unconfirmed` if unconfirmed).
+
+### Fixed
+- **`pytest` plugin judge reporting & `.env` loading (`agent_eval/pytest_plugin.py`, `agent_eval/sdk.py`)**: added `--agent-eval-judge`, automatic `.env` loading in `pytest_configure()` (never overriding explicit env vars), and accurate `judgeMode` propagation instead of hardcoding `"rule"`.
+- **Runnable HTML JSONL export & safe inline Markdown (`agent_eval/core/report_html.py`, `agent_eval/core/quick_eval.py`)**: preserved sanitized `caseSpec` (`turns`, `write_spec`, `assertions`) across `repeat` runs so exported `.jsonl` files can be fed straight back into `agent-eval eval --dataset`; added XSS-safe `renderInlineMd()` (`esc()` first, then `**bold**` / `` `code` ``) and refreshed `docs/assets/eval-report.png` with unclipped modal header.
+- **`doctor` unresolved `${ENV_VAR}` & placeholder URL detection (`agent_eval/core/doctor.py`)**: recursively flags unresolved `${ENV_VAR}` placeholders in `target`/`state.hooks` (`FAIL`) and `judge` (`FAIL` for `hybrid`/`llm`, `WARN` for `auto`), and warns on example placeholder URLs such as `your-agent.example.com`.
+- **Deferred response body reading in `inspect` (`agent_eval/core/inspector.py`)**: queued Playwright responses in `_on_response` and drained bodies outside callbacks via `collect_pending_responses()`.
+- **Docs alignment (`ARCHITECTURE.md`, `README.md`, `README_CN.md`, `docs/CONFIG_REFERENCE.md`)**: updated module layout, concurrency lock notes, and removed stale `v1.0.0` / `judge_mode="rule"` statements.
+
 ## [1.1.1] - 2026-12-27 (Judge Pure-QA Fix & Live SPA Inspect Hardening)
 
 ### Fixed

@@ -9,6 +9,19 @@ from typing import Any
 from agent_eval.core.messages import RULE_ONLY_WARNING_BANNER, UNVERIFIED_REASON_LABELS
 
 
+def build_runnable_case_spec(row: dict[str, Any]) -> dict[str, Any]:
+    """Return a runnable case dict suitable for `agent-eval eval --dataset <exported.jsonl>`."""
+    spec = row.get("caseSpec")
+    if isinstance(spec, dict) and spec:
+        out = dict(spec)
+        out.setdefault("seq", row.get("seq", 1))
+        return out
+    return {
+        "seq": row.get("seq", 1),
+        "content": str(row.get("question") or ""),
+    }
+
+
 def render_html_report(summary: dict[str, Any]) -> str:
     """Render a zero-CDN, self-contained interactive HTML acceptance report.
 
@@ -171,6 +184,7 @@ def render_html_report(summary: dict[str, Any]) -> str:
   details.sec > summary {{ list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0; }}
   details.sec[open] > summary {{ margin-bottom: 8px; }}
   details.sec pre {{ margin: 0; font-size: 12px; white-space: pre-wrap; overflow-x: auto; }}
+  .inline-code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--card); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 4px; }}
   /* State Diff Table */
   .diff-table {{ width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; font-size: 12px; }}
   .diff-table th, .diff-table td {{ padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; font-variant-numeric: tabular-nums; }}
@@ -290,7 +304,7 @@ const I18N = {{
     kpiEvidence: 'Trace & Write Evidence',
     restoresConfirmed: 'restores confirmed',
     searchPh: 'Search case ID, prompt, or reason...',
-    exportJsonl: 'Export filtered (.jsonl)',
+    exportJsonl: 'Export runnable cases (.jsonl)',
     colCase: 'Case',
     colPrompt: 'Prompt',
     colVerdict: 'Verdict',
@@ -330,7 +344,7 @@ const I18N = {{
     kpiEvidence: '轨迹与写操作证据',
     restoresConfirmed: '回滚已二次确认',
     searchPh: '搜索用例编号、提示词或原因...',
-    exportJsonl: '导出筛选结果 (.jsonl)',
+    exportJsonl: '导出可复测用例 (.jsonl)',
     colCase: '用例',
     colPrompt: '测试提示词',
     colVerdict: '裁决',
@@ -370,6 +384,12 @@ function labelOf(v) {{
 }}
 function esc(s) {{
   return String(s ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+}}
+function renderInlineMd(s) {{
+  let out = esc(s);
+  out = out.replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<strong>$1</strong>');
+  out = out.replace(/`([^`\\n]+)`/g, '<code class="inline-code">$1</code>');
+  return out;
 }}
 function fmtVal(v) {{
   if (v === undefined) return '—';
@@ -463,7 +483,7 @@ function renderTurnsBubbles(turns) {{
     const num = turn.turn || (i + 1);
     const vb = turn.verdict ? `<span class="badge v-${{esc(turn.verdict)}}">${{esc(labelOf(turn.verdict))}}</span>` : '';
     const tcCnt = Array.isArray(turn.toolCalls) && turn.toolCalls.length ? ` · tools: ${{turn.toolCalls.map(c => esc(c.name)).join(', ')}}` : '';
-    return `<div class="turn-block"><div class="turn-meta"><span>Turn ${{num}}${{tcCnt}}</span>${{vb}}</div><div class="bubble bubble-user"><b>${{esc(t('userRole'))}}:</b> ${{esc(turn.user || '')}}</div><div class="bubble bubble-asst"><b>${{esc(t('asstRole'))}}:</b> ${{esc(turn.assistant || '(empty)')}}</div></div>`;
+    return `<div class="turn-block"><div class="turn-meta"><span>Turn ${{num}}${{tcCnt}}</span>${{vb}}</div><div class="bubble bubble-user"><b>${{esc(t('userRole'))}}:</b> ${{esc(turn.user || '')}}</div><div class="bubble bubble-asst"><b>${{esc(t('asstRole'))}}:</b> ${{renderInlineMd(turn.assistant || '(empty)')}}</div></div>`;
   }}).join('');
   return `<div class="sec"><div class="sec-title">${{esc(t('turns'))}} (${{turns.length}})</div><div class="turns-list">${{items}}</div></div>`;
 }}
@@ -514,7 +534,7 @@ function openModal(seq) {{
       </div>
     </div>
     <div class="sec sec-pre"><div class="sec-title">${{esc(t('prompt'))}}</div>${{esc(r.question)}}</div>
-    <div class="sec sec-pre"><div class="sec-title">${{esc(t('answer'))}}</div>${{esc(r.answer || '(empty)')}}</div>
+    <div class="sec sec-pre"><div class="sec-title">${{esc(t('answer'))}}</div>${{renderInlineMd(r.answer || '(empty)')}}</div>
     <div class="sec sec-pre"><div class="sec-title">${{esc(t('reason'))}} (${{esc(r.rule)}} / ${{esc(r.layer)}})</div>${{esc(r.reason)}}</div>
     ${{diffHtml}}${{turnsHtml}}${{toolsHtml}}${{runsHtml}}${{shotHtml}}${{rawHtml}}
   `;
@@ -524,15 +544,10 @@ function openModal(seq) {{
   document.getElementById('nextBtn').onclick = () => stepModal(1);
 }}
 function exportFilteredJsonl() {{
-  const rows = getFilteredRows().map(r => ({{
-    seq: r.seq,
-    content: r.question,
-    verdict: r.verdict,
-    rule: r.rule,
-    layer: r.layer,
-    reason: r.reason,
-    ...(r.unverifiedReason ? {{ unverifiedReason: r.unverifiedReason }} : {{}}),
-  }}));
+  const rows = getFilteredRows().map(r => {{
+    if (r.caseSpec && typeof r.caseSpec === 'object') return r.caseSpec;
+    return {{ seq: r.seq, content: r.question || '' }};
+  }});
   const text = rows.map(r => JSON.stringify(r)).join('\\n') + (rows.length ? '\\n' : '');
   const blob = new Blob([text], {{ type: 'application/x-ndjson;charset=utf-8' }});
   const url = URL.createObjectURL(blob);

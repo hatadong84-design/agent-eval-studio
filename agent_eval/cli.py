@@ -28,7 +28,12 @@ from agent_eval.core.doctor import run_doctor
 from agent_eval.core.hook_loader import PythonHookDisallowedError
 from agent_eval.core.init_templates import VALID_INIT_TEMPLATES, scaffold_project
 from agent_eval.core.messages import EXIT_CONFIG_OR_SAFETY_ERROR, EXIT_GATE_FAILED, EXIT_OK
-from agent_eval.core.quick_eval import PlaywrightMissingError, run_quick_eval
+from agent_eval.core.quick_eval import (
+    PlaywrightMissingError,
+    extract_failed_case_seqs,
+    parse_case_selector,
+    run_quick_eval,
+)
 from agent_eval.core.write_guard import WritePermissionError
 
 PKG_DIR = Path(__file__).resolve().parent
@@ -119,6 +124,8 @@ def main() -> int:
     p_eval.add_argument("--allow-write", action="store_true", help="Opt in to write/restore execution for mutating cases")
     p_eval.add_argument("--allow-python-hooks", action="store_true", help="Trust and execute local Python hooks")
     p_eval.add_argument("--no-screenshots", action="store_true", help="Disable inline Base64 browser screenshots")
+    p_eval.add_argument("--cases", default="", help="Run only selected case IDs (e.g. 1,3,5-8 or Q1,Q3)")
+    p_eval.add_argument("--rerun-failed", dest="rerun_failed", default="", help="Rerun only fail/unverified cases from a previous summary JSON")
     p_eval.add_argument("--quiet", action="store_true", help="Suppress per-case progress lines on stderr")
     p_eval.add_argument("--out-html", default="")
     p_eval.add_argument("--out-json", default="")
@@ -348,9 +355,39 @@ def main() -> int:
                 else cfg["gate"].get("min_pass_lower_bound")
             )
 
+            selected_seqs: set[int] | None = None
+            if args.rerun_failed:
+                failed_seqs = extract_failed_case_seqs(args.rerun_failed)
+                if not failed_seqs:
+                    if args.json:
+                        print(
+                            json.dumps(
+                                {
+                                    "total": 0,
+                                    "passed": 0,
+                                    "failed": 0,
+                                    "unsupported": 0,
+                                    "unverified": 0,
+                                    "results": [],
+                                    "skippedReason": "no_failed_cases",
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                    else:
+                        print(f"No fail/unverified cases found in {args.rerun_failed}; nothing to rerun.")
+                    return EXIT_OK
+                selected_seqs = set(failed_seqs)
+            if args.cases:
+                parsed_seqs = parse_case_selector(args.cases)
+                selected_seqs = parsed_seqs if selected_seqs is None else (selected_seqs & parsed_seqs)
+                if not selected_seqs:
+                    print("ERROR: Intersection of --cases and --rerun-failed is empty.", file=sys.stderr)
+                    return EXIT_CONFIG_OR_SAFETY_ERROR
+
             adapter_extra = {
                 k: target[k]
-                for k in ("stream", "headers", "temperature", "tools", "system_prompt")
+                for k in ("stream", "headers", "temperature", "tools", "system_prompt", "max_retries")
                 if k in target and target[k] is not None
             }
             summary = run_quick_eval(
@@ -370,6 +407,7 @@ def main() -> int:
                 allow_write=allow_write,
                 allow_python_hooks=args.allow_python_hooks,
                 state_hooks_spec=(cfg.get("state") or {}).get("hooks"),
+                sentinel_targets=(cfg.get("state") or {}).get("sentinel_targets") or None,
                 repeat=repeat,
                 screenshots=screenshots,
                 judge_mode=judge_mode,
@@ -379,6 +417,7 @@ def main() -> int:
                 base_dir=base_dir,
                 quiet=args.quiet,
                 adapter_extra=adapter_extra or None,
+                case_seqs=selected_seqs,
             )
         except Exception as exc:
             if (

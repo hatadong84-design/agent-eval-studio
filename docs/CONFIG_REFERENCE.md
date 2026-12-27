@@ -230,5 +230,9 @@ When cookies expire, `agent-eval` fails closed as `unverified (auth_session_expi
 
 - Core commands: `agent-eval init`, `inspect`, `doctor`, `eval`, `diff`, `sandbox`, `lab`.
 - Version check: `agent-eval --version` (`-V`).
+- Case filtering & fast reruns: `agent-eval eval --cases 1,3-5` (or `Q1,Q3`) runs only selected cases; `--rerun-failed prev-summary.json` reruns only `fail` and `unverified` cases.
+- Transient HTTP retries: `openai_api` and `http_agent` honor `target.max_retries` (default `2`, retrying `429/502/503/504` with `Retry-After`; set `0` to disable for strictly non-idempotent write endpoints).
+- Embedded `iframe` chats: set `chat.frame_selector: 'iframe#chat-frame'` in `site-profile.yaml` (`generic_web` scopes chat DOM operations inside the iframe while keeping auth-wall checks & screenshots on the outer page).
+- Write safety extensions: `WriteGuard` enforces a local cross-thread/cross-process `target_lock` per `target_id` (`.agent-eval/locks/*.lock`, fail-closed `unverified: target_lock_timeout`). Set `state.sentinel_targets` or `write_spec.sentinel_targets: ["ORD-200"]` to detect & auto-restore collateral mutations (`fail: R05`).
 - Progress control: `agent-eval eval --quiet` suppresses per-case progress lines on `stderr`; `Ctrl+C` saves completed cases with `"interrupted": true` after finishing active `WriteGuard` restores.
 - Research & diagnostic tools live under `agent-eval lab <calibrate|ablation|probe|reliability|multiturn|export-analytics>`. Legacy top-level aliases remain functional with a deprecation warning.
