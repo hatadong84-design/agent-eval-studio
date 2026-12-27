@@ -214,13 +214,14 @@ Save the string as GitHub Actions secret `AGENT_EVAL_STORAGE_STATE_B64`. In your
 
 ```yaml
 - name: Restore Playwright storage_state from secret
-  if: ${{ env.STORAGE_STATE_B64 != '' }}
   env:
     STORAGE_STATE_B64: ${{ secrets.AGENT_EVAL_STORAGE_STATE_B64 }}
   run: |
-    mkdir -p .agent-eval
-    echo "$STORAGE_STATE_B64" | base64 -d > .agent-eval/storage_state.json
-    chmod 600 .agent-eval/storage_state.json
+    if [ -n "$STORAGE_STATE_B64" ]; then
+      mkdir -p .agent-eval
+      printf '%s' "$STORAGE_STATE_B64" | base64 -d > .agent-eval/storage_state.json
+      chmod 600 .agent-eval/storage_state.json
+    fi
 ```
 
 When cookies expire, `agent-eval` fails closed as `unverified (auth_session_expired)` instead of silently producing false failures. Re-run `agent-eval inspect <url>` locally, re-encode, and update `AGENT_EVAL_STORAGE_STATE_B64`.

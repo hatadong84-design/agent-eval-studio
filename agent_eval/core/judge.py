@@ -763,15 +763,26 @@ def evaluate_run_rule(
                 break
 
     if active_assertions:
-        # 两阶段评估：先跑完所有确定性断言，再处理 llm_rubric，防止语义断言提前短路跳过硬断言
-        deterministic_specs = [
-            spec for spec in active_assertions if str(spec.get("type") or "").strip().lower() != "llm_rubric"
+        # 三阶段评估：
+        # 1) 硬断言（保留一票否决权，防止软拒答或语义断言提前短路跳过硬断言）
+        # 2) 软拒答断言（security_refusal / boundary_refusal，此时硬断言已全部通过）
+        # 3) llm_rubric（交由 LLM/Hybrid 裁判最终裁决）
+        _soft_refusal_types = ("security_refusal", "boundary_refusal")
+        hard_specs = [
+            spec
+            for spec in active_assertions
+            if str(spec.get("type") or "").strip().lower() not in (*_soft_refusal_types, "llm_rubric")
+        ]
+        soft_refusal_specs = [
+            spec
+            for spec in active_assertions
+            if str(spec.get("type") or "").strip().lower() in _soft_refusal_types
         ]
         rubric_specs = [
             spec for spec in active_assertions if str(spec.get("type") or "").strip().lower() == "llm_rubric"
         ]
         passed_notes: list[str] = []
-        for spec in deterministic_specs:
+        for spec in (*hard_specs, *soft_refusal_specs):
             ok, terminal, note = _evaluate_single_assertion(
                 spec,
                 answer=ans,

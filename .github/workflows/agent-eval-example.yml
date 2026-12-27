@@ -23,13 +23,14 @@ jobs:
           python -m playwright install chromium
 
       - name: Restore Playwright storage_state from secret (optional, for authenticated Web UIs)
-        if: ${{ env.STORAGE_STATE_B64 != '' }}
         env:
           STORAGE_STATE_B64: ${{ secrets.AGENT_EVAL_STORAGE_STATE_B64 }}
         run: |
-          mkdir -p .agent-eval
-          echo "$STORAGE_STATE_B64" | base64 -d > .agent-eval/storage_state.json
-          chmod 600 .agent-eval/storage_state.json
+          if [ -n "$STORAGE_STATE_B64" ]; then
+            mkdir -p .agent-eval
+            printf '%s' "$STORAGE_STATE_B64" | base64 -d > .agent-eval/storage_state.json
+            chmod 600 .agent-eval/storage_state.json
+          fi
 
       - name: Run acceptance suite (with verified rollback)
         env:
