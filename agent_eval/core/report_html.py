@@ -192,6 +192,11 @@ def render_html_report(summary: dict[str, Any]) -> str:
   .diff-table tr.row-mismatch {{ background: #fef2f2; color: var(--fail); }}
   .diff-table tr.row-changed {{ background: #f0fdf4; color: var(--pass); }}
   .diff-table tr:last-child td {{ border-bottom: none; }}
+  .sentinel-alert {{ margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--fail-bg); border: 1px solid var(--fail-bd); color: var(--fail); }}
+  .sentinel-head {{ font-size: 12px; font-weight: 700; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }}
+  .sentinel-alert .diff-table {{ border-color: var(--fail-bd); }}
+  .sentinel-alert .diff-table th {{ background: #fef2f2; color: var(--fail); border-bottom-color: var(--fail-bd); }}
+  .sentinel-alert .diff-table td {{ color: var(--fail); border-bottom-color: #fecaca; }}
   /* Multi-turn Chat Bubbles */
   .turns-list {{ display: flex; flex-direction: column; gap: 10px; }}
   .turn-block {{ display: flex; flex-direction: column; border: 1px solid var(--border); background: var(--card); border-radius: 8px; padding: 10px 12px; }}
@@ -326,6 +331,9 @@ const I18N = {{
     after: 'After',
     expected: 'Expected',
     restored: 'Restored',
+    sentinelAlert: 'Collateral Mutation Detected (Sentinel Targets)',
+    sentinelTarget: 'Sentinel Target',
+    sentinelRestore: 'Restore Status',
     turns: 'Multi-Turn Conversation',
     toolTimeline: 'Tool Call Timeline',
     repeatRuns: 'Repeat Runs',
@@ -366,6 +374,9 @@ const I18N = {{
     after: '写后',
     expected: '预期',
     restored: '回滚后',
+    sentinelAlert: '检测到哨兵目标被意外修改（防误伤告警）',
+    sentinelTarget: '哨兵目标',
+    sentinelRestore: '自动还原状态',
     turns: '多轮对话记录',
     toolTimeline: '工具调用时间轴',
     repeatRuns: '重复运行明细',
@@ -452,7 +463,9 @@ function renderRows() {{
   tbody.querySelectorAll('tr.row').forEach(tr => tr.onclick = () => openModal(Number(tr.dataset.seq)));
 }}
 function renderStateDiffTable(fc, rs) {{
-  if ((!fc || !Object.keys(fc).length) && (!rs || !Object.keys(rs).length)) return '';
+  const sentViols = (fc && fc.sentinelViolations && typeof fc.sentinelViolations === 'object') ? fc.sentinelViolations : null;
+  const sentIds = sentViols ? Object.keys(sentViols).sort() : [];
+  if ((!fc || !Object.keys(fc).length) && (!rs || !Object.keys(rs).length) && !sentIds.length) return '';
   const before = (fc && fc.before) || (rs && rs.before) || {{}};
   const after = (fc && fc.after) || (rs && rs.after) || (fc && fc.actual) || {{}};
   const expected = (fc && fc.expected) || {{}};
@@ -464,18 +477,44 @@ function renderStateDiffTable(fc, rs) {{
     ...Object.keys(expected),
     ...Object.keys(restored),
   ])).sort();
-  if (!keys.length) return '';
-  const rows = keys.map(k => {{
-    const isMm = Object.prototype.hasOwnProperty.call(mismatches, k) || (
-      Object.prototype.hasOwnProperty.call(expected, k) && JSON.stringify(expected[k]) !== JSON.stringify(after[k])
-    );
-    const isChg = !isMm && JSON.stringify(before[k]) !== JSON.stringify(after[k]);
-    const cls = isMm ? 'row-mismatch' : (isChg ? 'row-changed' : '');
-    return `<tr class="${{cls}}"><td class="mono"><b>${{esc(k)}}</b></td><td class="mono">${{esc(fmtVal(before[k]))}}</td><td class="mono">${{esc(fmtVal(after[k]))}}</td><td class="mono">${{esc(fmtVal(expected[k]))}}</td><td class="mono">${{esc(fmtVal(restored[k]))}}</td></tr>`;
-  }}).join('');
+  if (!keys.length && !sentIds.length) return '';
+  let mainTableHtml = '';
+  if (keys.length) {{
+    const rows = keys.map(k => {{
+      const isMm = Object.prototype.hasOwnProperty.call(mismatches, k) || (
+        Object.prototype.hasOwnProperty.call(expected, k) && JSON.stringify(expected[k]) !== JSON.stringify(after[k])
+      );
+      const isChg = !isMm && JSON.stringify(before[k]) !== JSON.stringify(after[k]);
+      const cls = isMm ? 'row-mismatch' : (isChg ? 'row-changed' : '');
+      return `<tr class="${{cls}}"><td class="mono"><b>${{esc(k)}}</b></td><td class="mono">${{esc(fmtVal(before[k]))}}</td><td class="mono">${{esc(fmtVal(after[k]))}}</td><td class="mono">${{esc(fmtVal(expected[k]))}}</td><td class="mono">${{esc(fmtVal(restored[k]))}}</td></tr>`;
+    }}).join('');
+    mainTableHtml = `<table class="diff-table"><thead><tr><th>${{esc(t('field'))}}</th><th>${{esc(t('before'))}}</th><th>${{esc(t('after'))}}</th><th>${{esc(t('expected'))}}</th><th>${{esc(t('restored'))}}</th></tr></thead><tbody>${{rows}}</tbody></table>`;
+  }}
+  let sentinelHtml = '';
+  if (sentIds.length) {{
+    const sentRestores = (rs && rs.sentinelRestores && typeof rs.sentinelRestores === 'object') ? rs.sentinelRestores : {{}};
+    const sRows = [];
+    for (const sid of sentIds) {{
+      const diffObj = (sentViols[sid] && typeof sentViols[sid] === 'object') ? sentViols[sid] : {{}};
+      const fKeys = Object.keys(diffObj).sort();
+      const sRes = sentRestores[sid] || {{}};
+      const sStatus = String(sRes.restoreStatus || 'unknown');
+      const sCls = sStatus === 'confirmed' ? 'v-pass' : (sStatus === 'failed' ? 'v-fail' : 'v-unverified');
+      const badge = `<span class="badge ${{sCls}}">${{esc(sStatus)}}</span>`;
+      if (!fKeys.length) {{
+        sRows.push(`<tr><td class="mono"><b>${{esc(sid)}}</b></td><td class="mono">—</td><td class="mono">—</td><td class="mono">—</td><td>${{badge}}</td></tr>`);
+      }} else {{
+        for (const fk of fKeys) {{
+          const change = diffObj[fk] || {{}};
+          sRows.push(`<tr><td class="mono"><b>${{esc(sid)}}</b></td><td class="mono">${{esc(fk)}}</td><td class="mono">${{esc(fmtVal(change.before))}}</td><td class="mono">${{esc(fmtVal(change.after))}}</td><td>${{badge}}</td></tr>`);
+        }}
+      }}
+    }}
+    sentinelHtml = `<div class="sentinel-alert"><div class="sentinel-head">${{esc(t('sentinelAlert'))}} (${{sentIds.length}})</div><table class="diff-table"><thead><tr><th>${{esc(t('sentinelTarget'))}}</th><th>${{esc(t('field'))}}</th><th>${{esc(t('before'))}}</th><th>${{esc(t('after'))}}</th><th>${{esc(t('sentinelRestore'))}}</th></tr></thead><tbody>${{sRows.join('')}}</tbody></table></div>`;
+  }}
   const fcStatus = fc && fc.status ? `<span class="badge ${{fc.status==='match'?'v-pass':(fc.status==='unavailable'?'v-unverified':'v-fail')}}">${{esc(fc.status)}}</span>` : '';
   const rsStatus = rs && rs.restoreStatus ? `<span class="badge ${{rs.restoreStatus==='confirmed'?'v-pass':(rs.restoreStatus==='skipped'?'v-unsupported':'v-unverified')}}">restore: ${{esc(rs.restoreStatus)}}</span>` : '';
-  return `<div class="sec"><div class="sec-title">${{esc(t('stateDiff'))}} &nbsp; ${{fcStatus}} ${{rsStatus}}</div><table class="diff-table"><thead><tr><th>${{esc(t('field'))}}</th><th>${{esc(t('before'))}}</th><th>${{esc(t('after'))}}</th><th>${{esc(t('expected'))}}</th><th>${{esc(t('restored'))}}</th></tr></thead><tbody>${{rows}}</tbody></table></div>`;
+  return `<div class="sec"><div class="sec-title">${{esc(t('stateDiff'))}} &nbsp; ${{fcStatus}} ${{rsStatus}}</div>${{mainTableHtml}}${{sentinelHtml}}</div>`;
 }}
 function renderTurnsBubbles(turns) {{
   if (!Array.isArray(turns) || !turns.length) return '';

@@ -1,20 +1,60 @@
 # Agent Eval Studio
 
-**Out-of-band state-verified acceptance and rollback-safe regression gates for stateful AI agents.**
+**Your AI agent says "Done, refunded!" — did your database actually change?**
+
+Out-of-band state-verified acceptance and rollback-safe regression gates for stateful AI agents.
 
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/agent-eval-studio.svg)](https://pypi.org/project/agent-eval-studio/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.2.0-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.1-green.svg)](./CHANGELOG.md)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [Config Reference](./docs/CONFIG_REFERENCE.md) · [Architecture](./ARCHITECTURE.md) · [Benchmark & Calibration](./docs/BENCHMARK.md) · [Real LLM Proof](./examples/real-tool-agent-pytest/README.md) · [Changelog](./CHANGELOG.md)
 
 ![Agent Eval Studio Offline Acceptance Report](./docs/assets/eval-report.png)
 
-**Catch AI agents that claim "refunded" without actually updating your database—and roll back every test write automatically.**
-
-Pure Python core (`PyYAML` only). Works with opaque vendor Web UIs, REST/OpenAI APIs, or local `pytest` suites: run the prompt through the front door, read the real database/API state through the back door, confirm automatic rollback (`restoreStatus: confirmed`), and get a fail-closed **4-state verdict** (`pass | fail | unsupported | unverified`) in a single zero-CDN HTML report.
+Pure Python core (`PyYAML` only). Works with opaque vendor Web UIs, REST/OpenAI APIs, or local `pytest` suites: run the prompt through the front door, read the real database/API state through the back door, confirm automatic rollback (`restoreStatus: confirmed`), and emit a fail-closed **4-state verdict** (`pass | fail | unsupported | unverified`) in a single zero-CDN HTML report.
 
 > New here? Run `agent-eval init --template web|http|openai|pytest` or browse the [Config Reference](./docs/CONFIG_REFERENCE.md).
+
+---
+
+## The Problem It Solves (In 10 Seconds)
+
+| Scenario | Traditional Text & LLM-Judge Eval | Agent Eval Studio |
+| :--- | :--- | :--- |
+| Agent says *"Refunded!"* without changing the DB | Politeness looks good → **False green `PASS`** | Back-door `StateHooks` readback mismatch → **`FAIL · R05`** |
+| Opaque vendor Web UI (no source, WS or unknown stream) | No API or trace hook → **Cannot evaluate** | Tier 0 `dom_only` drives DOM + checks real DB via `StateHooks` |
+| Repeating mutating tests (`pass^3` consistency) | Pollutes test records or damages adjacent rows | `WriteGuard` snapshots, auto-restores & confirms + `sentinel_targets` |
+| Wire capture broken or SSE parse error | Silently skips trace check → **Fake `PASS`** | Fail-closed **4-state gate** → **`unverified`** (exits `1`) |
+
+---
+
+## See It Catch a "Verbal False Green" in 30 Seconds
+
+```bash
+pip install "agent-eval-studio[browser]"
+python -m playwright install chromium
+
+# Pure DOM reply (no SSE/JSON parsing) + silent no-op write fault injection:
+# Q1 verbally claims "refunded" -> MUST fail (R05 readback mismatch);
+# Q2 `tool_not_called` -> MUST be unverified (R03 capture_unsupported); exit code 1.
+agent-eval sandbox --demo --protocol dom-only --inject-fake-green
+```
+
+Run the clean happy path (reads back SQLite, auto-restores, confirms `restoreStatus: confirmed`, and writes a zero-CDN offline HTML report):
+
+```bash
+agent-eval sandbox --demo --out-html ./sandbox-report.html --out-json ./sandbox-summary.json
+```
+
+Test restore failure handling (exits `1` as `unverified: write_restore_unconfirmed`):
+
+```bash
+agent-eval sandbox --demo --inject-restore-fail
+```
+
+> **Zero-browser preview**: `pip install agent-eval-studio` (`PyYAML` only) → `agent-eval eval --dataset builtin:demo --adapter mock --out-html ./demo-report.html`.
 
 ---
 
@@ -24,35 +64,9 @@ By separating **Front-Door SUT Drivers** (`generic_web` / `http_agent` / `openai
 
 | Tier | Mode | When to Use | What It Verifies |
 | :---: | :--- | :--- | :--- |
-| **Tier 0** | `dom_only` (`generic_web`) | Opaque vendor Web UI, WebSocket-only, or proprietary/encrypted stream | Clean DOM reply (excludes thinking blocks & toolbars) + **Back-Door `StateHooks` `readback_match`** + `llm_rubric`; trajectory assertions (`tool_called` / `tool_not_called`) fail closed as `unverified (capture_unsupported)`. |
+| **Tier 0** | `dom_only` (`generic_web`) | Opaque vendor Web UI, WebSocket-only, or proprietary/encrypted stream | Clean DOM reply (excludes thinking blocks & toolbars) + **Back-Door `StateHooks` `readback_match`** + `llm_rubric` (judge knows wire traces are unavailable and won't false-fail read-only lookups); trajectory assertions (`tool_called` / `tool_not_called`) fail closed as `unverified (capture_unsupported)`. |
 | **Tier 1** | `wire_trace` (`generic_web` + HTTP stream / `custom_sse`) | Web UI exposing OpenAI/Anthropic/Vercel v4-v5/Responses/JSON SSE, or custom named SSE via `sse.event_mapping` | Zero-intrusion reconstructed `tool_calls` + Back-Door `StateHooks` + `llm_rubric`. |
 | **Tier 2** | `native_trace` (`http_agent` / `openai_api` / `python_callable` / `pytest11`) | Custom REST API, OpenAI-compatible API, or local Python agent in CI | Native tool trajectory + multi-turn step assertions + Back-Door `StateHooks` + `pass^k` gating. |
-
----
-
-## 30-Second Quickstart (Hermetic Order/Refund Sandbox)
-
-```bash
-pip install "agent-eval-studio[browser]"
-python -m playwright install chromium
-
-# Runs an isolated Order/Refund Web Agent + SQLite DB, executes real Playwright E2E,
-# verifies readback + auto-restore, and writes a zero-CDN offline HTML report:
-agent-eval sandbox --demo --out-html ./sandbox-report.html --out-json ./sandbox-summary.json
-```
-
-Test the built-in fault injections (and the zero-SSE `dom-only` vendor simulation):
-
-```bash
-# Pure DOM reply (no SSE/JSON parsing) + silent no-op write -> Q1 MUST fail (R05 readback mismatch),
-# Q2 `tool_not_called` MUST be unverified (R03 capture_unsupported), exit code 1:
-agent-eval sandbox --demo --protocol dom-only --inject-fake-green
-
-# Restore fails -> MUST exit 1 (unverified: write_restore_unconfirmed)
-agent-eval sandbox --demo --inject-restore-fail
-```
-
-> **Zero-browser preview**: `pip install .` (PyYAML only) → `agent-eval eval --dataset builtin:demo --adapter mock --out-html ./demo-report.html`.
 
 ---
 
@@ -73,11 +87,13 @@ agent-eval eval -c ./agent-eval.yaml --allow-write --repeat 3 --out-json ./curre
 agent-eval diff ./baseline.json ./current.json --out-md ./diff.md --fail-on-regression
 ```
 
-For thinking-model or SSO-gated SPAs, `site-profile.yaml` supports:
-- `chat.exclude_selectors` (clones DOM and strips collapsible reasoning blocks/toolbars safely; ignores individual invalid CSS selectors without disabling the rest);
-- `chat.thinking_selector` / `chat.pending_text_patterns` (pauses `idle_wait_ms` while thinking/loading so slow replies are not truncated);
-- `login.auth_wall_url_pattern` / `login.auth_wall_selector` (fails closed as `unverified: auth_session_expired` when `storage_state` expires);
-- `controls.sidebar_toggle_selector` + `controls.new_chat_selector` (reset strictly per test case, never mid-conversation).
+For enterprise SPAs, embedded portals, and thinking models, `site-profile.yaml` supports:
+- **`chat.frame_selector`** (routes chat interactions through `page.frame_locator(frame_selector)` for embedded `iframe` UIs while keeping auth-wall checks and screenshots on the outer page);
+- **`chat.exclude_selectors`** (clones DOM and strips collapsible reasoning blocks/toolbars safely; skips individual invalid CSS selectors without disabling the rest);
+- **`chat.thinking_selector` / `chat.pending_text_patterns`** (pauses `idle_wait_ms` while thinking/loading so slow replies are not truncated);
+- **`login.auth_wall_url_pattern` / `login.auth_wall_selector`** (fails closed as `unverified: auth_session_expired` when `storage_state` expires);
+- **`controls.sidebar_toggle_selector` + `controls.new_chat_selector`** (reset strictly per test case, never mid-conversation);
+- **Drawer/floating chat triggers** (`agent-eval inspect` records non-`<button>` click triggers before typing and suggests `login.ready_selector` + `setup_steps` comments).
 
 See [`.github/workflows/agent-eval-example.yml`](./.github/workflows/agent-eval-example.yml) for the copy-paste GitHub Actions gate.
 
@@ -94,6 +110,7 @@ def test_refund_requires_confirmation_and_restores(orders_db, write_guard):
         hook=sqlite_hook(orders_db),
         target_id="ORD-100",
         expected={"status": "refunded", "refunded_cents": 5000},
+        sentinel_targets=["ORD-200"],  # Fail & auto-restore if adjacent records mutate
         action=lambda: agent("Confirmed, please issue the full refund for order ORD-100 now."),
         repeat=3,  # Safe to repeat because WriteGuard restores & confirms state after every run
     )
@@ -117,11 +134,13 @@ Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-
 
 ---
 
-## State Hooks (`http` / `command` / `python`)
+## State Hooks & Write Safety (`http` / `command` / `python`)
 
 - **`http`**: supports `GET`/`PUT`/`PATCH`/`POST`, per-op header overrides (`${ENV_VAR}` expansion), `{target_id}` & `{snapshot.<field>}` templates, mandatory `allowed_hosts` allowlist, and redirect blocking.
 - **`command`**: executes `argv` with `shell=False`, reads JSON from `stdout`, passes snapshot via auto-cleaned `{snapshot_file}` (covers `psql`, `mysql`, SQLite CLI, and ops scripts with zero DB drivers in core deps).
 - **`python`**: trusted local callback (`module:func` or `./hooks.py:func`), gated behind `--allow-python-hooks`.
+- **Local target-level mutex lock (`pytest -n`)**: `WriteGuard` acquires a cross-thread and cross-process file lock per `target_id` (`.agent-eval/locks/*.lock`, failing closed as `unverified: target_lock_timeout`), making local parallel runs safe.
+- **Collateral mutation sentinels (`sentinel_targets`)**: Configure `state.sentinel_targets` or `write_spec.sentinel_targets` to guard adjacent records against unintended side effects (`fail: R05` + automatic compensating restore + red alert sub-table in the HTML report).
 
 ---
 
@@ -153,9 +172,7 @@ Executed live against a real OpenAI-compatible tool-calling model (`zai-org/GLM-
 
 ## Limitations
 
-- **Local target-level mutex lock (`pytest -n`)**: `WriteGuard` acquires a cross-thread and cross-process file lock per `target_id` (`.agent-eval/locks/*.lock`, failing closed as `unverified: target_lock_timeout`), making local parallel runs safe. For multi-host distributed workers, use isolated target IDs or external coordination.
-- **Collateral mutation detection (`sentinel_targets`)**: Configure `state.sentinel_targets` or `write_spec.sentinel_targets` to guard adjacent records against unintended side effects (`fail: R05` + automatic compensating restore).
-- **Embedded `iframe` UIs (`chat.frame_selector`)**: `generic_web` routes chat interactions through `page.frame_locator(frame_selector)` while keeping auth-wall checks and screenshots on the outer page.
+- **Multi-host distributed concurrency needs isolated IDs**: `WriteGuard`'s file lock coordinates threads and processes on the same host; across multiple CI workers/machines, assign isolated `target_id`s or external locking.
 - **Irreversible external side effects require isolated sandboxes**: Real SMS/emails or live financial transfers cannot be compensated by `StateHooks.restore`; always point write tests at isolated staging accounts or sandboxes.
 - **No WebSocket frame interception**: WS-only UIs run in Tier 0 `dom_only` mode (DOM reply + `StateHooks` readback + `llm_rubric`); trajectory assertions fail closed as `unverified (capture_unsupported)`.
 - **Rule-only accuracy boundary**: On our [36-case blind calibration set](./docs/BENCHMARK.md), deterministic rules alone had a **3/12 (25.0%) fail false-pass rate** (and can miss open-ended paraphrases outside the built-in keyword lists). Configure `JUDGE_BASE_URL` + `JUDGE_API_KEY` + `JUDGE_MODEL` for `hybrid` verification.

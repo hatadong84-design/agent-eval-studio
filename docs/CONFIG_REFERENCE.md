@@ -1,4 +1,4 @@
-# Configuration Reference (`v1.1.0`)
+# Configuration Reference (`v1.2.1`)
 
 Single-page cheat sheet for `agent-eval.yaml`, `site-profile.yaml`, `cases.jsonl`, `state.hooks`, `http_agent`, and `custom_sse`.
 

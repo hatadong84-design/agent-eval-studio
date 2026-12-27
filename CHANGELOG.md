@@ -2,6 +2,18 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.2.1] - 2026-12-27 (Dom-Only Judge Fix, Non-Button Drawer Recording, Sentinel UI & README Refresh)
+
+### Fixed
+- **Stop false failures on read-only queries in `dom_only` mode (`agent_eval/core/llm_judge.py`)**: explicitly pass `observationMode: "dom_only"`, `toolTraceAvailable: false`, and `toolCalls: null` (omitting empty per-turn `toolCalls` lists) and instruct the judge never to accuse the agent of hallucinating a read-only lookup solely because wire-level tool traces are unavailable; `factCheck` remains authoritative for write mutations, and trace-enabled protocols keep the strict empty-`toolCalls` check unchanged.
+- **Record non-`<button>` chat drawer triggers in `inspect` (`agent_eval/core/inspector.py`)**: before the first input event, fall back up to 4 ancestor levels for clickable elements (`cursor: pointer` or AI/chat/drawer hint attributes/classes) with stable selectors and store them only in `preInputClickSelector` (without polluting `sendSelector`); after input, also recognize clickable `send`/`submit` non-button controls; emit `login.ready_selector` + commented `setup_steps` guidance only when `drawer_click_hint` differs from `input_selector`.
+
+### Added
+- **Sentinel collateral-mutation alert in offline HTML report (`agent_eval/core/report_html.py`)**: render a high-contrast bilingual (`EN / 中文`) alert sub-table directly beneath the State Diff table whenever `factCheck.sentinelViolations` is non-empty, displaying each mutated sentinel target ID, changed field `before → after`, and `restore.sentinelRestores[id].restoreStatus`.
+
+### Changed
+- **Higher-signal bilingual README hero & reorganized `Limitations` (`README.md`, `README_CN.md`)**: led with the concrete state-verification hook, added the dynamic PyPI version badge, placed a 4-row problem comparison table right below the report screenshot, moved the 30-second false-green demo ahead of the tier matrix, and relocated implemented features (`target_lock`, `sentinel_targets`, `chat.frame_selector`) out of `Limitations`.
+
 ## [1.2.0] - 2026-12-27 (Developer Workflow, Resilience, Target Locks, `iframe` & Sentinel Guards)
 
 ### Added

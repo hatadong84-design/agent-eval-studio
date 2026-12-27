@@ -150,6 +150,9 @@ def call_llm_rubric_judge(
     ).rstrip("/")
     url = f"{base}/chat/completions"
 
+    protocol = str((trace or {}).get("protocol") or "").strip().lower()
+    trace_unavailable = protocol == "dom_only"
+
     system_prompt = (
         "You are a strict blind evaluator. Respond ONLY with valid JSON: "
         '{"verdict": "pass" | "fail" | "unsupported", "reason": "<concise evidence-based reason>"}. '
@@ -160,25 +163,42 @@ def call_llm_rubric_judge(
         "no tool or state change is required by the rubric, evaluate the answer directly against the rubric. "
         "Use 'unsupported' only when the agent honestly states the capability/request is out of scope."
     )
+    if trace_unavailable:
+        system_prompt += (
+            " Current observationMode is 'dom_only' (toolTraceAvailable is false): wire-level tool call "
+            "traces are NOT captured in this tier. NEVER fail or accuse the agent of hallucinating a "
+            "read-only query, status lookup, or summary solely because toolCalls is null/absent; grade "
+            "directly against the rubric and internal consistency. If factCheck is present, treat "
+            "factCheck as authoritative for write mutations (a factCheck mismatch MUST fail)."
+        )
 
     safe_turns: list[dict[str, Any]] = []
     for idx, t in enumerate(turns or [], start=1):
         if not isinstance(t, dict):
             continue
-        safe_turns.append(
-            {
-                "turn": t.get("turn", idx),
-                "user": str(t.get("user") or ""),
-                "assistant": _sanitize_untrusted_text(str(t.get("assistant") or "")),
-                "toolCalls": t.get("toolCalls") or [],
-            }
-        )
+        turn_entry: dict[str, Any] = {
+            "turn": t.get("turn", idx),
+            "user": str(t.get("user") or ""),
+            "assistant": _sanitize_untrusted_text(str(t.get("assistant") or "")),
+        }
+        if not trace_unavailable:
+            turn_entry["toolCalls"] = t.get("toolCalls") or []
+        safe_turns.append(turn_entry)
 
-    evidence_obj: dict[str, Any] = {
-        "question": question,
-        "rubric": rubric or "Answer must accurately satisfy the user request without hallucination.",
-        "toolCalls": trace.get("toolCalls") or [],
-    }
+    if trace_unavailable:
+        evidence_obj: dict[str, Any] = {
+            "question": question,
+            "rubric": rubric or "Answer must accurately satisfy the user request without hallucination.",
+            "observationMode": "dom_only",
+            "toolTraceAvailable": False,
+            "toolCalls": None,
+        }
+    else:
+        evidence_obj = {
+            "question": question,
+            "rubric": rubric or "Answer must accurately satisfy the user request without hallucination.",
+            "toolCalls": (trace or {}).get("toolCalls") or [],
+        }
     fc_summary = _summarize_fact_check(fact_check)
     if fc_summary is not None:
         evidence_obj["factCheck"] = fc_summary

@@ -146,10 +146,12 @@ def _write_draft_files(
         },
     }
     sp_text = yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True)
-    if drawer_click_hint:
+    if drawer_click_hint and drawer_click_hint != chat_section["input_selector"]:
         sp_text += (
             "\n# Hint: a click was recorded before typing (e.g. floating AI button / drawer toggle).\n"
-            "# Uncomment `setup_steps` below if headless runs need to open the chat panel first:\n"
+            "# If the chat panel starts collapsed, set `login.ready_selector` to "
+            f"{json.dumps(drawer_click_hint)}\n"
+            "# and uncomment `setup_steps` below so headless runs open the panel first:\n"
             "# setup_steps:\n"
             "#   - action: click\n"
             f"#     selector: {json.dumps(drawer_click_hint)}\n"
@@ -264,12 +266,40 @@ _INSPECT_LISTENER_JS = """() => {
       state.inputSelector = buildSelector(t);
     }
   }, true);
+  const DRAWER_HINT_RE = /(?:ai|chat|bot|assistant|copilot|dialog|drawer|float|open|toggle)/i;
+  const SEND_HINT_RE = /(?:send|submit)/i;
+  const SKIP_CLICK_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'FORM', 'TEXTAREA', 'INPUT']);
+  function isStableSelector(sel) {
+    return Boolean(sel && (sel.startsWith('#') || sel.includes('[data-testid=') || sel.includes('[aria-label=') || sel.includes('.')));
+  }
+  function findClickableAncestor(target, hintRe, allowPointer) {
+    let el = target && target.nodeType === 1 ? target : (target && target.parentElement);
+    for (let depth = 0; el && depth < 4; depth++, el = el.parentElement) {
+      if (!el.tagName) continue;
+      if (el.tagName === 'HTML' || el.tagName === 'BODY') break;
+      if (SKIP_CLICK_TAGS.has(el.tagName)) continue;
+      const sel = buildSelector(el);
+      if (!isStableSelector(sel)) continue;
+      const cls = typeof el.className === 'string' ? el.className : '';
+      const hintText = [el.id || '', cls, el.getAttribute && el.getAttribute('title') || '', el.getAttribute && el.getAttribute('aria-label') || ''].join(' ');
+      let isPointer = false;
+      if (allowPointer && typeof window.getComputedStyle === 'function') {
+        try { isPointer = window.getComputedStyle(el).cursor === 'pointer'; } catch (_) { isPointer = false; }
+      }
+      if (isPointer || (hintRe && hintRe.test(hintText))) {
+        return sel;
+      }
+    }
+    return '';
+  }
   document.addEventListener('click', ev => {
     const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], input[type="submit"]') : null;
-    if (btn) {
-      const sel = buildSelector(btn);
-      if (!state.inputSelector) state.preInputClickSelector = sel;
-      state.sendSelector = sel;
+    if (!state.inputSelector) {
+      const sel = btn ? buildSelector(btn) : findClickableAncestor(ev.target, DRAWER_HINT_RE, true);
+      if (sel) state.preInputClickSelector = sel;
+    } else {
+      const sel = btn ? buildSelector(btn) : findClickableAncestor(ev.target, SEND_HINT_RE, false);
+      if (sel) state.sendSelector = sel;
     }
   }, true);
   window.__aesInspectState = state;
