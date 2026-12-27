@@ -2,6 +2,17 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.2.4] - 2026-12-28 (P2 Polish: Observed Tool Args, Iframe-Aware Headless `inspect`, Bilingual Report Consistency)
+
+### Fixed
+- **`tool_args_match` failures now show actual arguments (`agent_eval/core/judge.py`)**: extended `_format_observed_tools()` with `include_args=True` so `tool_args_match` mismatches append observed calls with their real arguments (e.g. `mcp__server__tool_name(completed, args={"zone": "all"})`, JSON truncated to ~120 chars) instead of only `name(status)`; `tool_called` / `min_tool_calls` messages stay concise without args.
+- **Headless `inspect` now finds chat inputs inside `iframe`s & fails with actionable hints (`agent_eval/core/inspector.py`)**: `run_non_interactive_inspect()` waits for a visible chat input in the main document **or any iframe** (same-origin or cross-origin via `page.frames`), scopes fill/submit/reply-wait and DOM/selector probes to that frame, and writes `chat.frame_selector` (plus frame-scoped `setup_steps` wait) into generated drafts. Missing chat input or `--click` target now raises a concise `RuntimeError` with `--click` / `chat.frame_selector` hints (redacted URL, exit 2) instead of a raw Playwright `Locator.wait_for` timeout.
+- **English `capture_unsupported` banner text synced with Chinese (`agent_eval/core/messages.py`)**: label now reads "Target uses unsupported transport (e.g. WebSocket or unmapped custom_sse tool payload) without trustworthy HTTP trace" so unmapped `custom_sse` payloads are not misdescribed as WebSocket-only.
+- **Chinese report sentinel restore status localized (`agent_eval/core/report_html.py`)**: the sentinel alert table's `自动还原状态` column and the State Diff header `restore:` badge now map `restoreStatus` values through `I18N.*.restoreStatus` (`confirmed → 已确认`, `skipped → 已跳过`, `failed → 失败`, `unknown → 未知`) instead of printing raw English enums in 中文 mode.
+
+### Changed
+- **Docs & version sync (`docs/CONFIG_REFERENCE.md`, `README.md`, `README_CN.md`, `pyproject.toml`, `agent_eval/__init__.py`)**: documented `tool_args_match` observed-args output and iframe-aware headless `inspect` (`chat.frame_selector` auto-detection + friendly timeout hints); bumped version to `1.2.4`.
+
 ## [1.2.3] - 2026-12-27 (Tier 1 Tool Trace Integrity & Headless `inspect` Draft Fixes)
 
 ### Fixed

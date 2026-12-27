@@ -43,7 +43,7 @@ UNVERIFIED_REASON_LABELS: dict[str, str] = {
     "write_restore_unconfirmed": "Mutation observed but automatic restore could not be verified",
     "write_no_state_change": "Pre-write state already matched expected value with no mutation observed",
     "trace_parse_error": "Non-empty chat response parsed zero structured events",
-    "capture_unsupported": "Target uses unsupported transport (e.g. WebSocket) without HTTP trace",
+    "capture_unsupported": "Target uses unsupported transport (e.g. WebSocket or unmapped custom_sse tool payload) without trustworthy HTTP trace",
     "judge_parse_error": "LLM judge output failed parsing (fail-closed)",
     "llm_judge_required": "Case requires llm_rubric assertion but runner is in rule-only mode",
     "runtime_error": "Execution/browser runtime error",

@@ -7,7 +7,7 @@
 [![CI](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hatadong84-design/agent-eval-studio/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/agent-eval-studio.svg)](https://pypi.org/project/agent-eval-studio/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/release-v1.2.3-green.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.2.4-green.svg)](./CHANGELOG.md)
 
 [English](./README.md) · [简体中文](./README_CN.md) · [配置速查手册](./docs/CONFIG_REFERENCE.md) · [架构与权衡](./ARCHITECTURE.md) · [基准校准与消融](./docs/BENCHMARK.md) · [真实 LLM 实证](./examples/real-tool-agent-pytest/README.md) · [更新日志](./CHANGELOG.md)
 

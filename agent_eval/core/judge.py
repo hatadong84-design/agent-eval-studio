@@ -367,7 +367,12 @@ def _dedupe_tool_calls(tool_calls: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _format_observed_tools(deduped: list[dict[str, Any]]) -> str:
+def _format_observed_tools(
+    deduped: list[dict[str, Any]],
+    *,
+    include_args: bool = False,
+    max_args_chars: int = 120,
+) -> str:
     if not deduped:
         return ""
     seen: list[str] = []
@@ -375,6 +380,21 @@ def _format_observed_tools(deduped: list[dict[str, Any]]) -> str:
         nm = str(tc.get("name") or "").strip()
         st = str(tc.get("status") or "ok").strip()
         entry = f"{nm}({st})"
+        if include_args:
+            raw_args = tc.get("arguments")
+            if isinstance(raw_args, str):
+                try:
+                    raw_args = json.loads(raw_args)
+                except (json.JSONDecodeError, ValueError):
+                    pass
+            if raw_args not in (None, "", {}):
+                try:
+                    args_s = json.dumps(raw_args, ensure_ascii=False, sort_keys=True)
+                except (TypeError, ValueError):
+                    args_s = str(raw_args)
+                if len(args_s) > max_args_chars:
+                    args_s = args_s[: max(1, max_args_chars - 1)] + "…"
+                entry = f"{nm}({st}, args={args_s})"
         if nm and entry not in seen:
             seen.append(entry)
         if len(seen) >= 6:
@@ -883,7 +903,8 @@ def _evaluate_single_assertion(
                 "fail",
                 "trace",
                 "R10",
-                f"Assertion failed ({label}): tool '{target_name}' args did not match {raw_expected}{_format_observed_tools(deduped)}",
+                f"Assertion failed ({label}): tool '{target_name}' args did not match {raw_expected}"
+                f"{_format_observed_tools(deduped, include_args=True)}",
             ),
             label,
         )

@@ -194,12 +194,18 @@ def _write_draft_files(
         },
     }
     if clean_pre_clicks:
+        wait_sel = frame_selector or chat_section["input_selector"]
         site_profile["setup_steps"] = [
             {"action": "click", "selector": sel} for sel in clean_pre_clicks
         ] + [
-            {"action": "wait", "selector": chat_section["input_selector"], "timeout_ms": 15000}
+            {"action": "wait", "selector": wait_sel, "timeout_ms": 15000}
         ]
     sp_text = yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True)
+    if frame_selector:
+        sp_text += (
+            f"\n# Chat UI detected inside {frame_selector}: chat.frame_selector scopes "
+            "input/send/assistant selectors to that iframe.\n"
+        )
     if not str(chat_section.get("send_selector") or "").strip():
         sp_text += "\n# Note: empty chat.send_selector submits prompts by pressing Enter.\n"
     if observed_sse_events:
@@ -759,6 +765,131 @@ def _print_inspect_summary(target_dir: Path, report: dict[str, Any]) -> None:
         print("Next: run `agent-eval doctor -c agent-eval.yaml --live`")
 
 
+_CHAT_INPUT_SELECTOR = 'textarea, [contenteditable="true"]'
+
+_FRAME_HEURISTIC_JS = """() => {
+    const ta = document.querySelector('textarea, [contenteditable="true"]');
+    let inputSel = '';
+    if (ta) {
+        inputSel = ta.id ? `#${ta.id}` : (ta.tagName === 'TEXTAREA' ? 'textarea' : '[contenteditable="true"]');
+    }
+    const sendBtn = document.querySelector('button[type="submit"]');
+    const candMsgs = ['.assistant-message', '.markdown-body', '[data-role="assistant"]', 'article'];
+    let msgSel = '';
+    for (const s of candMsgs) {
+        if (document.querySelector(s)) { msgSel = s; break; }
+    }
+    const stopBtn = Array.from(document.querySelectorAll('button')).find(b => /stop/i.test(b.textContent || ''));
+    return {
+        input_selector: inputSel,
+        send_selector: sendBtn ? 'button[type="submit"]' : '',
+        assistant_message_selector: msgSel,
+        stop_selector: stopBtn ? 'button:has-text("Stop")' : '',
+    };
+}"""
+
+_FRAME_PROBE_JS = """() => ({
+    input_selector: (window.__aesInspectState && window.__aesInspectState.inputSelector) || '',
+    send_selector: (window.__aesInspectState && window.__aesInspectState.sendSelector) || '',
+    pre_input_click: (window.__aesInspectState && window.__aesInspectState.preInputClickSelector) || '',
+    last_user_text: (window.__aesInspectState && window.__aesInspectState.lastUserText) || '',
+    before_snapshot: (window.__aesInspectState && window.__aesInspectState.beforeSnapshot) || [],
+    after_snapshot: window.__aesSnapshotDom ? window.__aesSnapshotDom() : [],
+})"""
+
+
+def _safe_url_for_error(raw_url: str) -> str:
+    try:
+        from agent_eval.adapters.generic_web import redact_url
+
+        return redact_url(raw_url)
+    except Exception:
+        return str(raw_url or "").strip().split("?", 1)[0].split("#", 1)[0]
+
+
+def _frame_selector_for(frame: Any) -> str:
+    """Build a stable CSS selector for the <iframe> element that owns a Playwright frame."""
+    try:
+        el = frame.frame_element()
+    except Exception:
+        return "iframe"
+    try:
+        fid = str(el.get_attribute("id") or "").strip()
+        if fid:
+            return f"iframe#{fid}"
+        fname = str(el.get_attribute("name") or "").strip()
+        if fname:
+            return f'iframe[name="{fname}"]'
+        fsrc = str(el.get_attribute("src") or "").strip()
+        if fsrc:
+            parsed = urllib.parse.urlparse(fsrc)
+            frag = parsed.path or fsrc
+            if frag:
+                return f'iframe[src*="{frag}"]'
+    except Exception:
+        pass
+    return "iframe"
+
+
+def _probe_frame_heuristics(frame: Any) -> dict[str, str]:
+    """Run the same selector heuristics as the main-document probe inside an iframe."""
+    try:
+        res = frame.evaluate(_FRAME_HEURISTIC_JS)
+        if isinstance(res, dict):
+            return {
+                k: str(res.get(k) or "")
+                for k in ("input_selector", "send_selector", "assistant_message_selector", "stop_selector")
+            }
+    except Exception:
+        pass
+    return {}
+
+
+def _locate_chat_input(page: Any, timeout_ms: int) -> tuple[Any, Any, Any, str]:
+    """Wait for a visible chat input in the main document or any iframe.
+
+    Returns `(scope, input_locator, frame_or_none, frame_selector)`.
+    Raises `RuntimeError` with actionable hints when no input becomes visible.
+    """
+    deadline = time.monotonic() + (max(200, int(timeout_ms)) / 1000.0)
+    frame_count = 0
+    while True:
+        try:
+            main_loc = page.locator(_CHAT_INPUT_SELECTOR).first
+            if main_loc.count() > 0 and main_loc.is_visible():
+                return page, main_loc, None, ""
+        except Exception:
+            pass
+        try:
+            main_frame = getattr(page, "main_frame", None)
+            frames = [f for f in page.frames if f is not main_frame]
+        except Exception:
+            frames = []
+        frame_count = max(frame_count, len(frames))
+        for fr in frames:
+            try:
+                loc = fr.locator(_CHAT_INPUT_SELECTOR).first
+                if loc.count() > 0 and loc.is_visible():
+                    fsel = _frame_selector_for(fr)
+                    scope = page.frame_locator(fsel)
+                    return scope, scope.locator(_CHAT_INPUT_SELECTOR).first, fr, fsel
+            except Exception:
+                continue
+        if time.monotonic() >= deadline:
+            break
+        page.wait_for_timeout(150)
+    safe_url = _safe_url_for_error(str(getattr(page, "url", "") or ""))
+    raise RuntimeError(
+        'Could not find a visible chat input (textarea or [contenteditable="true"]) within '
+        f"{int(timeout_ms) / 1000.0:.1f}s at {safe_url} "
+        f"(checked the main document and {frame_count} iframe(s)).\n"
+        "Hints:\n"
+        '  - If the chat panel starts collapsed behind a floating button/drawer, pass --click "<selector>".\n'
+        "  - If the chat input is inside a cross-origin iframe that blocks automation, open the site "
+        "interactively or set chat.frame_selector manually."
+    )
+
+
 def run_non_interactive_inspect(
     url: str,
     *,
@@ -824,7 +955,14 @@ def run_non_interactive_inspect(
 
             for sel in clean_clicks:
                 loc = page.locator(sel).first
-                loc.wait_for(state="visible", timeout=timeout_ms)
+                try:
+                    loc.wait_for(state="visible", timeout=timeout_ms)
+                except Exception as exc:
+                    safe_url = _safe_url_for_error(str(getattr(page, "url", "") or ""))
+                    raise RuntimeError(
+                        f"--click selector {sel!r} was not visible within {timeout_ms / 1000.0:.1f}s at {safe_url}.\n"
+                        "Hint: verify the selector on the page, or omit --click when the chat input is already visible."
+                    ) from exc
                 loc.click()
                 page.wait_for_timeout(300)
 
@@ -842,23 +980,35 @@ def run_non_interactive_inspect(
             except Exception:
                 pass
 
-            input_loc = page.locator('textarea, [contenteditable="true"]').first
-            input_loc.wait_for(state="visible", timeout=timeout_ms)
+            scope, input_loc, chat_frame, frame_selector = _locate_chat_input(page, timeout_ms)
+            if chat_frame is not None:
+                try:
+                    chat_frame.evaluate(_INSPECT_LISTENER_JS)
+                    chat_frame.evaluate(
+                        """() => {
+                            if (window.__aesInspectState && window.__aesSnapshotDom) {
+                                window.__aesInspectState.beforeSnapshot = window.__aesSnapshotDom();
+                            }
+                        }"""
+                    )
+                except Exception:
+                    pass
             input_loc.fill(prompt)
-            submit_loc = page.locator('button[type="submit"]').first
+            submit_loc = scope.locator('button[type="submit"]').first
             if submit_loc.count() > 0 and submit_loc.is_visible():
                 submit_loc.click()
             else:
                 input_loc.press("Enter")
 
             # Wait until a new DOM reply appears and settles (or timeout_sec expires)
+            probe_target = chat_frame if chat_frame is not None else page
             deadline = time.monotonic() + (timeout_ms / 1000.0)
             last_sig = ""
             stable_since = 0.0
             while time.monotonic() < deadline:
                 page.wait_for_timeout(250)
                 try:
-                    snap_state = page.evaluate(
+                    snap_state = probe_target.evaluate(
                         """() => {
                             const before = (window.__aesInspectState && window.__aesInspectState.beforeSnapshot) || [];
                             const after = window.__aesSnapshotDom ? window.__aesSnapshotDom() : [];
@@ -879,6 +1029,17 @@ def run_non_interactive_inspect(
 
             http_captures = collect_pending_responses(pending_responses)
             heuristic_sels, probe_payload, detected_frame_sel = _collect_page_probe(page)
+            if chat_frame is not None:
+                frame_he = _probe_frame_heuristics(chat_frame)
+                if frame_he:
+                    heuristic_sels = frame_he
+                try:
+                    frame_probe = chat_frame.evaluate(_FRAME_PROBE_JS)
+                    if isinstance(frame_probe, dict) and not probe_payload.get("input_selector"):
+                        probe_payload = frame_probe
+                except Exception:
+                    pass
+                detected_frame_sel = frame_selector
             final_url = str(getattr(page, "url", "") or "").strip() or url
             if not final_url.startswith(("http://", "https://")):
                 final_url = url

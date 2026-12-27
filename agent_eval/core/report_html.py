@@ -444,6 +444,7 @@ const I18N = {{
     sentinelAlert: 'Collateral Mutation Detected (Sentinel Targets)',
     sentinelTarget: 'Sentinel Target',
     sentinelRestore: 'Restore Status',
+    restoreStatus: {{ confirmed: 'confirmed', skipped: 'skipped', failed: 'failed', unknown: 'unknown' }},
     turns: 'Multi-Turn Conversation',
     toolTimeline: 'Tool Call Timeline',
     repeatRuns: 'Repeat Runs',
@@ -501,6 +502,7 @@ const I18N = {{
     sentinelAlert: '检测到哨兵目标被意外修改（防误伤告警）',
     sentinelTarget: '哨兵目标',
     sentinelRestore: '自动还原状态',
+    restoreStatus: {{ confirmed: '已确认', skipped: '已跳过', failed: '失败', unknown: '未知' }},
     turns: '多轮对话记录',
     toolTimeline: '工具调用时间轴',
     repeatRuns: '重复运行明细',
@@ -640,8 +642,10 @@ function renderStateDiffTable(fc, rs) {{
       const fKeys = Object.keys(diffObj).sort();
       const sRes = sentRestores[sid] || {{}};
       const sStatus = String(sRes.restoreStatus || 'unknown');
+      const sStatusMap = (I18N[currentLang] && I18N[currentLang].restoreStatus) || {{}};
+      const sStatusLabel = sStatusMap[sStatus] || sStatus;
       const sCls = sStatus === 'confirmed' ? 'v-pass' : (sStatus === 'failed' ? 'v-fail' : 'v-unverified');
-      const badge = `<span class="badge ${{sCls}}">${{esc(sStatus)}}</span>`;
+      const badge = `<span class="badge ${{sCls}}">${{esc(sStatusLabel)}}</span>`;
       if (!fKeys.length) {{
         sRows.push(`<tr><td class="mono"><b>${{esc(sid)}}</b></td><td class="mono">—</td><td class="mono">—</td><td class="mono">—</td><td>${{badge}}</td></tr>`);
       }} else {{
@@ -654,7 +658,11 @@ function renderStateDiffTable(fc, rs) {{
     sentinelHtml = `<div class="sentinel-alert"><div class="sentinel-head">${{esc(t('sentinelAlert'))}} (${{sentIds.length}})</div><table class="diff-table"><thead><tr><th>${{esc(t('sentinelTarget'))}}</th><th>${{esc(t('field'))}}</th><th>${{esc(t('before'))}}</th><th>${{esc(t('after'))}}</th><th>${{esc(t('sentinelRestore'))}}</th></tr></thead><tbody>${{sRows.join('')}}</tbody></table></div>`;
   }}
   const fcStatus = fc && fc.status ? `<span class="badge ${{fc.status==='match'?'v-pass':(fc.status==='unavailable'?'v-unverified':'v-fail')}}">${{esc(fc.status)}}</span>` : '';
-  const rsStatus = rs && rs.restoreStatus ? `<span class="badge ${{rs.restoreStatus==='confirmed'?'v-pass':(rs.restoreStatus==='skipped'?'v-unsupported':'v-unverified')}}">restore: ${{esc(rs.restoreStatus)}}</span>` : '';
+  const rsMap = (I18N[currentLang] && I18N[currentLang].restoreStatus) || {{}};
+  const rsRaw = rs && rs.restoreStatus ? String(rs.restoreStatus) : '';
+  const rsLabel = rsRaw ? (rsMap[rsRaw] || rsRaw) : '';
+  const rsPrefix = currentLang === 'zh' ? '还原' : 'restore';
+  const rsStatus = rsRaw ? `<span class="badge ${{rsRaw==='confirmed'?'v-pass':(rsRaw==='skipped'?'v-unsupported':'v-unverified')}}">${{rsPrefix}}: ${{esc(rsLabel)}}</span>` : '';
   return `<div class="sec"><div class="sec-title">${{esc(t('stateDiff'))}} &nbsp; ${{fcStatus}} ${{rsStatus}}</div>${{mainTableHtml}}${{sentinelHtml}}</div>`;
 }}
 function renderTurnsBubbles(turns) {{

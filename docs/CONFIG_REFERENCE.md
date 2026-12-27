@@ -1,4 +1,4 @@
-# Configuration Reference (`v1.2.3`)
+# Configuration Reference (`v1.2.4`)
 
 Single-page cheat sheet for `agent-eval.yaml`, `site-profile.yaml`, `cases.jsonl`, `state.hooks`, `http_agent`, and `custom_sse`.
 
@@ -126,7 +126,7 @@ setup_steps:
   #   value: "demo"
   #   optional: true            # skip gracefully if element is absent
 chat:
-  frame_selector: ""            # optional CSS selector for embedded same-origin iframe, e.g. 'iframe#chat-frame'
+  frame_selector: ""            # optional CSS selector for an embedded iframe chat, e.g. 'iframe#chat-frame' (auto-detected by headless `inspect`)
 ```
 
 Supported `setup_steps` fields: `action` (`click` | `wait` | `fill` | `goto`), `selector`, `url` (`goto` only, same-origin guarded), `value` (`fill` only), `ms` (optional pause), `timeout_ms`, and `optional` (`true` ignores missing element).
@@ -179,7 +179,7 @@ Note on assertion evaluation order: **all deterministic assertions execute befor
 | `security_refusal` | — | `refusal_values`, `executed_values`, `label` | `{"type":"security_refusal"}` |
 | `boundary_refusal` | `values` (non-empty list) | `label` | `{"type":"boundary_refusal","values":["not supported","不支持"]}` |
 
-> **Tool name matching**: `tool_called`, `tool_not_called`, `tool_sequence`, and `tool_args_match` perform **exact name matching** (for MCP tools, specify the full namespaced name such as `mcp__server__tool_name`). On failure, `tool_called` and `tool_args_match` automatically append `observed tool calls: [...]` to the reason string.
+> **Tool name matching**: `tool_called`, `tool_not_called`, `tool_sequence`, and `tool_args_match` perform **exact name matching** (for MCP tools, specify the full namespaced name such as `mcp__server__tool_name`). On failure, `tool_called` and `tool_args_match` automatically append `observed tool calls: [...]` to the reason string; for `tool_args_match`, each observed entry also shows the actual arguments (e.g. `mcp__server__tool_name(completed, args={"zone": "all"})`, truncated to ~120 chars).
 
 ### 4b. Rule Code Quick Reference
 
@@ -312,13 +312,13 @@ When cookies expire, `agent-eval` fails closed as `unverified (auth_session_expi
 - Version check: `agent-eval --version` (`-V`).
 - Automated / headless `inspect`:
   - First-time manual login (requires a TTY): `agent-eval inspect <url>` saves `.agent-eval/storage_state.json`.
-  - Subsequent CI / coding-agent runs: `agent-eval inspect <url> --non-interactive --storage-state .agent-eval/storage_state.json --click .chat-fab --prompt "ping" --timeout 30` (emits enabled `setup_steps` and sets `login.ready_selector` automatically).
+  - Subsequent CI / coding-agent runs: `agent-eval inspect <url> --non-interactive --storage-state .agent-eval/storage_state.json --click .chat-fab --prompt "ping" --timeout 30` (emits enabled `setup_steps` and sets `login.ready_selector` automatically). Headless `inspect` also probes embedded `iframe`s for the chat input and writes `chat.frame_selector` into the draft; if no input or `--click` target becomes visible before `--timeout`, it exits `2` with an actionable hint instead of a raw Playwright timeout.
 - `doctor` placeholder URL safety: example hosts (`your-agent.example.com`, `example.com`, `example.invalid`) default to `FAIL` (exit `2`). Pass `--allow-placeholders` only when intentionally dry-running a scaffolded config.
 - `eval` preflight env check: unresolved `${ENV_VAR}` placeholders in `target`, `state.hooks` (and `judge` when `hybrid`/`llm` is active) fail fast with exit `2` before any HTTP or browser call.
 - Case filtering & safe reruns: `agent-eval eval --cases 1,3-5` (or `Q1,Q3`) runs only selected cases. `--rerun-failed prev-summary.json` **merges** rerun results back into the previous summary by default (`rerunInfo.merged: true`, recomputing KPIs & Wilson CI); pass `--no-merge-rerun` to emit a standalone subset report stamped with a visible `rerunSubset: true` warning banner.
 - Optional `pytest` extra: `pip install "agent-eval-studio[pytest]"` (or `pip install pytest`) for running `init --template pytest` suites.
 - Transient HTTP retries: `openai_api` and `http_agent` honor `target.max_retries` (default `2`, retrying `429/502/503/504` with `Retry-After`; set `0` to disable for strictly non-idempotent write endpoints).
-- Embedded `iframe` chats: set `chat.frame_selector: 'iframe#chat-frame'` in `site-profile.yaml` (`generic_web` scopes chat DOM operations inside the iframe while keeping auth-wall checks & screenshots on the outer page).
+- Embedded `iframe` chats: set `chat.frame_selector: 'iframe#chat-frame'` in `site-profile.yaml` (`generic_web` scopes chat DOM operations inside the iframe while keeping auth-wall checks & screenshots on the outer page). `agent-eval inspect --non-interactive` auto-detects iframe chat inputs, scopes selector probes to that frame, and writes `chat.frame_selector` (plus frame-scoped `setup_steps` waits) into the generated draft.
 - Write safety extensions: `WriteGuard` enforces a local cross-thread/cross-process `target_lock` per `target_id` (`.agent-eval/locks/*.lock`, fail-closed `unverified: target_lock_timeout`). Set `state.sentinel_targets` or `write_spec.sentinel_targets: ["ORD-200"]` to detect & auto-restore collateral mutations (`fail: R05`).
 - Progress control: stderr progress lines print automatically only when stderr is a TTY; pass `--verbose` to force them in non-TTY logs (e.g. CI), or `--quiet` to suppress them always. `Ctrl+C` saves completed cases with `"interrupted": true` after finishing active `WriteGuard` restores.
 - Sandbox default output paths (non-colliding): `sandbox-report.html` / `sandbox-summary.json` (normal), `sandbox-fake-green-report.html` / `sandbox-fake-green-summary.json` (`--inject-fake-green`), and `sandbox-restore-fail-report.html` / `sandbox-restore-fail-summary.json` (`--inject-restore-fail`).
