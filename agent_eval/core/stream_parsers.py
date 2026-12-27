@@ -142,7 +142,7 @@ def detect_protocol(content_type: str = "", raw_body: str = "") -> str:
                     return "agent_eval_sse"
                 if data.get("event") in ("message", "agent_message", "message_end", "workflow_finished"):
                     return "json_ndjson"
-        return "openai_sse" if '"choices"' in body else "named_sse"
+        return "openai_sse" if '"choices"' in body else "unknown"
 
     # 3. Plain JSON or NDJSON
     if _try_parse_json(body) is not None:
@@ -640,10 +640,25 @@ def _parse_custom_sse(
                 continue
 
             found_a, a_val = _get_by_any_path(data, tool_args_field)
+            has_real_id = bool(found_id and id_val is not None and str(id_val).strip())
+            call_id = str(id_val).strip() if has_real_id else f"tc_{len(res.tool_calls) + 1}"
+            if has_real_id:
+                existing = next(
+                    (c for c in reversed(res.tool_calls) if c.get("callId") == call_id and c.get("turn") == turn),
+                    None,
+                )
+                if existing is not None:
+                    if tool_name:
+                        existing["name"] = tool_name
+                    if found_a and a_val not in (None, "", {}):
+                        existing["arguments"] = _finalize_tool_args(a_val)
+                    if found_st and st_val is not None and str(st_val).strip():
+                        existing["status"] = str(st_val).strip()
+                    continue
             res.tool_calls.append(
                 {
                     "turn": turn,
-                    "callId": str(id_val if found_id and id_val else f"tc_{len(res.tool_calls) + 1}"),
+                    "callId": call_id,
                     "name": tool_name,
                     "arguments": _finalize_tool_args(a_val if found_a and a_val is not None else {}),
                     "status": str(st_val if found_st and st_val else "ok"),

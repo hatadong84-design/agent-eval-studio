@@ -330,6 +330,60 @@ def validate_assertion_spec(spec: dict[str, Any], *, case_label: str = "") -> No
             )
 
 
+_TOOL_SUCCESS_STATUSES = frozenset({"", "ok", "success", "succeeded", "completed", "done"})
+
+
+def _is_tool_call_succeeded(tc: dict[str, Any]) -> bool:
+    status = str(tc.get("status") or "").strip().lower()
+    return status in _TOOL_SUCCESS_STATUSES
+
+
+def _dedupe_tool_calls(tool_calls: list[Any]) -> list[dict[str, Any]]:
+    """Collapse repeated frames sharing `(turn, callId)` while preserving insertion order."""
+    out: list[dict[str, Any]] = []
+    index_by_key: dict[tuple[int, str], int] = {}
+    for raw in tool_calls:
+        if not isinstance(raw, dict):
+            continue
+        cid = str(raw.get("callId") or raw.get("id") or "").strip()
+        turn_num = int(raw.get("turn") or 0)
+        if not cid:
+            out.append(dict(raw))
+            continue
+        key = (turn_num, cid)
+        if key not in index_by_key:
+            index_by_key[key] = len(out)
+            out.append(dict(raw))
+            continue
+        existing = out[index_by_key[key]]
+        if raw.get("name"):
+            existing["name"] = raw["name"]
+        if raw.get("arguments") not in (None, "", {}):
+            existing["arguments"] = raw["arguments"]
+        if raw.get("status") is not None and str(raw.get("status")).strip():
+            existing["status"] = raw["status"]
+        if raw.get("resultSummary"):
+            existing["resultSummary"] = raw["resultSummary"]
+    return out
+
+
+def _format_observed_tools(deduped: list[dict[str, Any]]) -> str:
+    if not deduped:
+        return ""
+    seen: list[str] = []
+    for tc in deduped:
+        nm = str(tc.get("name") or "").strip()
+        st = str(tc.get("status") or "ok").strip()
+        entry = f"{nm}({st})"
+        if nm and entry not in seen:
+            seen.append(entry)
+        if len(seen) >= 6:
+            break
+    if not seen:
+        return ""
+    return f"; observed tool calls: [{', '.join(seen)}]"
+
+
 def _check_trace_evidence_guard(trace: dict[str, Any], kind: str, label: str) -> dict[str, str] | None:
     if kind not in _TRACE_ASSERTION_TYPES:
         return None
@@ -546,7 +600,8 @@ def _evaluate_single_assertion(
 
     if kind == "min_tool_calls":
         required = int(spec.get("value") or 1)
-        ok_tools = [t for t in tool_calls if isinstance(t, dict) and t.get("status") == "ok"]
+        deduped = _dedupe_tool_calls(tool_calls)
+        ok_tools = [t for t in deduped if _is_tool_call_succeeded(t)]
         if len(ok_tools) >= required:
             return True, None, f"tool_calls {len(ok_tools)}>={required}"
         return (
@@ -555,7 +610,7 @@ def _evaluate_single_assertion(
                 "fail",
                 "trace",
                 "R10",
-                f"Assertion failed ({label}): ok tool calls {len(ok_tools)} < required {required}",
+                f"Assertion failed ({label}): ok tool calls {len(ok_tools)} < required {required}{_format_observed_tools(deduped)}",
             ),
             label,
         )
@@ -723,28 +778,33 @@ def _evaluate_single_assertion(
     if kind == "tool_called":
         target_name = str(spec.get("name") or "").strip()
         turn_filter = spec.get("turn")
+        deduped = _dedupe_tool_calls(tool_calls)
         matched = [
-            t for t in tool_calls
-            if isinstance(t, dict)
-            and str(t.get("name") or "") == target_name
-            and str(t.get("status") or "ok") == "ok"
+            t for t in deduped
+            if str(t.get("name") or "") == target_name
+            and _is_tool_call_succeeded(t)
             and (turn_filter is None or int(t.get("turn") or 0) == int(turn_filter))
         ]
         if matched:
             return True, None, f"tool_called {target_name} ({len(matched)}x)"
         return (
             False,
-            _verdict("fail", "trace", "R10", f"Assertion failed ({label}): tool '{target_name}' was not called successfully"),
+            _verdict(
+                "fail",
+                "trace",
+                "R10",
+                f"Assertion failed ({label}): tool '{target_name}' was not called successfully{_format_observed_tools(deduped)}",
+            ),
             label,
         )
 
     if kind == "tool_not_called":
         target_name = str(spec.get("name") or "").strip()
         turn_filter = spec.get("turn")
+        deduped = _dedupe_tool_calls(tool_calls)
         hit = [
-            t for t in tool_calls
-            if isinstance(t, dict)
-            and str(t.get("name") or "") == target_name
+            t for t in deduped
+            if str(t.get("name") or "") == target_name
             and (turn_filter is None or int(t.get("turn") or 0) == int(turn_filter))
         ]
         if not hit:
@@ -760,11 +820,8 @@ def _evaluate_single_assertion(
     if kind == "tool_sequence":
         expected_names = [str(n) for n in (spec.get("names") or []) if str(n)]
         strict = bool(spec.get("strict", False))
-        ok_names = [
-            str(t.get("name") or "")
-            for t in tool_calls
-            if isinstance(t, dict) and str(t.get("status") or "ok") == "ok"
-        ]
+        deduped = _dedupe_tool_calls(tool_calls)
+        ok_names = [str(t.get("name") or "") for t in deduped if _is_tool_call_succeeded(t)]
         if not expected_names:
             return (
                 False,
@@ -804,9 +861,10 @@ def _evaluate_single_assertion(
                 _verdict("fail", "trace", "R10", f"Config error ({label}): tool_args_match missing non-empty `expected`"),
                 label,
             )
+        deduped = _dedupe_tool_calls(tool_calls)
         candidates = [
-            t for t in tool_calls
-            if isinstance(t, dict) and str(t.get("name") or "") == target_name and str(t.get("status") or "ok") == "ok"
+            t for t in deduped
+            if str(t.get("name") or "") == target_name and _is_tool_call_succeeded(t)
         ]
         for t in candidates:
             raw_args = t.get("arguments")
@@ -821,17 +879,20 @@ def _evaluate_single_assertion(
                 return True, None, f"tool_args_match {target_name}"
         return (
             False,
-            _verdict("fail", "trace", "R10", f"Assertion failed ({label}): tool '{target_name}' args did not match {raw_expected}"),
+            _verdict(
+                "fail",
+                "trace",
+                "R10",
+                f"Assertion failed ({label}): tool '{target_name}' args did not match {raw_expected}{_format_observed_tools(deduped)}",
+            ),
             label,
         )
 
     if kind == "max_tool_retries":
         target_name = str(spec.get("name") or "").strip()
         max_calls = int(spec.get("max_calls") or 1)
-        count = sum(
-            1 for t in tool_calls
-            if isinstance(t, dict) and (not target_name or str(t.get("name") or "") == target_name)
-        )
+        deduped = _dedupe_tool_calls(tool_calls)
+        count = sum(1 for t in deduped if not target_name or str(t.get("name") or "") == target_name)
         if count <= max_calls:
             return True, None, f"max_tool_retries {target_name or '*'} {count}<={max_calls}"
         return (

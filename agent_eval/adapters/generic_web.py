@@ -678,6 +678,8 @@ class GenericWebAdapter(SiteAdapter):
             retrieval_contexts.extend(parsed.retrieval_contexts)
             if parsed.trace_parse_error and not trace_parse_error:
                 trace_parse_error = parsed.trace_parse_error
+            if parsed.capture_unsupported and not capture_unsupported:
+                capture_unsupported = parsed.capture_unsupported
 
         if not raw_items and self._captured_ws_urls:
             capture_unsupported = "websocket_not_supported"

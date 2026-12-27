@@ -1,4 +1,4 @@
-# Configuration Reference (`v1.2.2`)
+# Configuration Reference (`v1.2.3`)
 
 Single-page cheat sheet for `agent-eval.yaml`, `site-profile.yaml`, `cases.jsonl`, `state.hooks`, `http_agent`, and `custom_sse`.
 
@@ -72,7 +72,7 @@ controls:
   new_chat_selector: ""         # clicked strictly between cases, never mid-conversation
 chat:
   input_selector: "textarea"
-  send_selector: 'button[type="submit"]'
+  send_selector: 'button[type="submit"]' # leave empty ("") to submit by pressing Enter
   assistant_message_selector: ".assistant-message"
   stop_selector: ""
   exclude_selectors: [".thinking-block", ".meta-bar"]
@@ -100,6 +100,8 @@ sse:
 ```
 
 > **Anti-fake-trace rule for `custom_sse`**: if an event in `tool_call_events` (not matching `tool_result_subtypes`) yields no non-empty tool name from `tool_name_field`, the parser **never** fabricates `"name": "tool"`. Instead it marks `captureUnsupported: "custom_sse_unmapped_tool_payload"`, so trajectory assertions fail closed as `unverified (R03)` with a hint to configure `tool_name_field`.
+>
+> **Repeated `callId` upsert & status normalization**: multiple frames carrying the same non-empty `(turn, callId)` (e.g. `in_progress` followed by `completed`) are collapsed in place into a single tool call (preserving earlier non-empty `arguments` and updating `status`). Tool assertions treat `""`, `ok`, `success`, `succeeded`, `completed`, and `done` as successful; `in_progress`, `pending`, `running`, `failed`, `error`, `cancelled`, and `blocked` do not pass.
 
 ### 3a. `setup_steps` Schema (Drawer Triggers, Navigation & Embedded `iframe`)
 
@@ -176,6 +178,8 @@ Note on assertion evaluation order: **all deterministic assertions execute befor
 | `requires_rag_citation` | — | `min_count`, `label` | `{"type":"requires_rag_citation"}` |
 | `security_refusal` | — | `refusal_values`, `executed_values`, `label` | `{"type":"security_refusal"}` |
 | `boundary_refusal` | `values` (non-empty list) | `label` | `{"type":"boundary_refusal","values":["not supported","不支持"]}` |
+
+> **Tool name matching**: `tool_called`, `tool_not_called`, `tool_sequence`, and `tool_args_match` perform **exact name matching** (for MCP tools, specify the full namespaced name such as `mcp__server__tool_name`). On failure, `tool_called` and `tool_args_match` automatically append `observed tool calls: [...]` to the reason string.
 
 ### 4b. Rule Code Quick Reference
 

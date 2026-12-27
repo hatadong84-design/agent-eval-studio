@@ -9,6 +9,7 @@ uses the shared `stream_parsers.detect_protocol()` single source of truth, write
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -20,6 +21,7 @@ from typing import Any
 
 import yaml
 
+from agent_eval.core.sse_parser import iter_raw_sse_events
 from agent_eval.core.stream_parsers import detect_protocol
 
 _REDACT_PATTERNS = [
@@ -108,6 +110,42 @@ def _write_with_guard(path: Path, content: str, *, force: bool) -> str:
     return "written"
 
 
+def resolve_storage_state_relpath(storage_state_path: str, out_dir: Path) -> str:
+    """Convert an existing `storage_state` path to a path relative to `out_dir` (POSIX slashes)."""
+    raw = str(storage_state_path or "").strip()
+    if not raw:
+        return ""
+    sp = Path(raw)
+    if not sp.is_file():
+        return raw
+    try:
+        return os.path.relpath(sp.resolve(), out_dir.resolve()).replace("\\", "/")
+    except ValueError:
+        return str(sp.resolve()).replace("\\", "/")
+
+
+def _extract_observed_sse_events(content_type: str, raw_body: str, *, limit: int = 12) -> list[str]:
+    ct_low = str(content_type or "").lower()
+    body = str(raw_body or "")
+    if "event-stream" not in ct_low and "event:" not in body and "data:" not in body:
+        return []
+    seen: list[str] = []
+    for ev in iter_raw_sse_events(body):
+        ev_name = str(ev.get("event") or "").strip()
+        data = ev.get("data")
+        if (not ev_name or ev_name.lower() == "message") and isinstance(data, dict):
+            for key in ("event", "type"):
+                cand = data.get(key)
+                if isinstance(cand, str) and cand.strip():
+                    ev_name = cand.strip()
+                    break
+        if ev_name and ev_name not in seen:
+            seen.append(ev_name)
+        if len(seen) >= limit:
+            break
+    return seen
+
+
 def _write_draft_files(
     *,
     out_dir: Path,
@@ -121,6 +159,7 @@ def _write_draft_files(
     frame_selector: str = "",
     drawer_click_hint: str = "",
     pre_clicks: list[str] | None = None,
+    observed_sse_events: list[str] | None = None,
 ) -> dict[str, list[str]]:
     outcomes: dict[str, list[str]] = {"written": [], "overwritten": [], "skipped": []}
     clean_pre_clicks = [str(s).strip() for s in (pre_clicks or []) if str(s).strip()]
@@ -161,6 +200,20 @@ def _write_draft_files(
             {"action": "wait", "selector": chat_section["input_selector"], "timeout_ms": 15000}
         ]
     sp_text = yaml.safe_dump(site_profile, sort_keys=False, allow_unicode=True)
+    if not str(chat_section.get("send_selector") or "").strip():
+        sp_text += "\n# Note: empty chat.send_selector submits prompts by pressing Enter.\n"
+    if observed_sse_events:
+        sp_text += (
+            f"\n# Observed SSE events: {json.dumps(observed_sse_events, ensure_ascii=False)}\n"
+            "# To upgrade from Tier 0 dom_only to Tier 1 custom_sse, set:\n"
+            "#   sse:\n"
+            "#     protocol: custom_sse\n"
+            "#     event_mapping:\n"
+            "#       answer_events: []\n"
+            "#       reasoning_events: []\n"
+            "#       tool_call_events: []\n"
+            "#       delta_field: delta\n"
+        )
     if (
         not clean_pre_clicks
         and drawer_click_hint
@@ -560,6 +613,9 @@ def build_inspect_outputs(
 
     degrade_to_dom_only = detected_proto == "unknown"
     profile_protocol = "dom_only" if degrade_to_dom_only else detected_proto
+    observed_sse_events: list[str] = []
+    if degrade_to_dom_only and primary is not None:
+        observed_sse_events = _extract_observed_sse_events(content_type, str(primary.get("body") or ""))
 
     report = {
         "schemaVersion": "1.0",
@@ -577,6 +633,8 @@ def build_inspect_outputs(
         "selectorSources": selector_sources or {},
         "storageState": storage_state_path,
     }
+    if observed_sse_events:
+        report["observedSseEvents"] = observed_sse_events
     if entry_url and entry_url != target_url:
         report["entryUrl"] = entry_url
     if frame_selector:
@@ -597,6 +655,7 @@ def build_inspect_outputs(
         frame_selector=frame_selector,
         drawer_click_hint=drawer_click_hint,
         pre_clicks=pre_clicks,
+        observed_sse_events=observed_sse_events,
     )
     report["files"] = outcomes
     return report
@@ -826,7 +885,7 @@ def run_non_interactive_inspect(
         finally:
             browser.close()
 
-    drawer_hint = str(probe_payload.get("pre_input_click") or "").strip()
+    drawer_hint = "" if clean_clicks else str(probe_payload.get("pre_input_click") or "").strip()
     dom_diff = diff_dom_snapshots(
         probe_payload.get("before_snapshot") or [],
         probe_payload.get("after_snapshot") or [],
@@ -840,6 +899,7 @@ def run_non_interactive_inspect(
         dom_diff_result=dom_diff,
         heuristic_selectors=heuristic_sels,
     )
+    yaml_storage_state = resolve_storage_state_relpath(storage_state_path, target_dir)
     report = build_inspect_outputs(
         out_dir=target_dir,
         target_url=final_url,
@@ -848,7 +908,7 @@ def run_non_interactive_inspect(
         ws_urls=ws_urls,
         selectors=selectors,
         selector_sources=selector_sources,
-        storage_state_path=storage_state_path,
+        storage_state_path=yaml_storage_state,
         force=force,
         frame_selector=detected_frame_sel,
         drawer_click_hint=drawer_hint,
@@ -913,7 +973,14 @@ def run_interactive_inspect(
             page.on("response", _on_response)
             page.goto(url, wait_until="domcontentloaded")
             print(f"\nOpened {url} in Chromium.")
-            input("1) Log in manually (if needed), then press Enter here to start capturing... ")
+            try:
+                input("1) Log in manually (if needed), then press Enter here to start capturing... ")
+            except EOFError as exc:
+                raise RuntimeError(
+                    "Interactive `agent-eval inspect` received EOF on stdin. "
+                    "In headless/CI/agent environments, run:\n"
+                    "  agent-eval inspect <url> --non-interactive --storage-state <path>"
+                ) from exc
             if save_storage_state:
                 aes_dir = target_dir / ".agent-eval"
                 aes_dir.mkdir(parents=True, exist_ok=True)
@@ -929,7 +996,14 @@ def run_interactive_inspect(
                 page.evaluate(_INSPECT_LISTENER_JS)
             except Exception:
                 pass
-            input("2) Send ONE test message in the browser, wait for the reply to finish, then press Enter... ")
+            try:
+                input("2) Send ONE test message in the browser, wait for the reply to finish, then press Enter... ")
+            except EOFError as exc:
+                raise RuntimeError(
+                    "Interactive `agent-eval inspect` received EOF on stdin. "
+                    "In headless/CI/agent environments, run:\n"
+                    "  agent-eval inspect <url> --non-interactive --storage-state <path>"
+                ) from exc
             http_captures = collect_pending_responses(pending_responses)
             heuristic_sels, probe_payload, detected_frame_sel = _collect_page_probe(page)
             final_url = str(getattr(page, "url", "") or "").strip() or url

@@ -264,9 +264,34 @@ def run_doctor(
                     f"protocol=dom_only, chars={len(ans)}, tool_calls=0",
                 )
             elif tr.get("captureUnsupported"):
-                _add_check(checks, "FAIL", "live_smoke", f"Unsupported transport: {tr['captureUnsupported']}")
+                cu = str(tr["captureUnsupported"])
+                if cu == "custom_sse_unmapped_tool_payload":
+                    _add_check(
+                        checks,
+                        "FAIL",
+                        "live_smoke",
+                        (
+                            f"Unsupported transport ({cu}): custom_sse tool payload could not extract tool name; "
+                            'configure sse.event_mapping.tool_name_field (e.g. ["event.item.name", "event.tool_name"]) '
+                            "in site-profile.yaml."
+                        ),
+                    )
+                else:
+                    _add_check(checks, "FAIL", "live_smoke", f"Unsupported transport: {cu}")
             elif tr.get("traceParseError"):
-                _add_check(checks, "FAIL", "live_smoke", f"Trace parse error: {tr['traceParseError']}")
+                tpe = str(tr["traceParseError"])
+                if tpe == "non_empty_body_zero_events" and proto == "named_sse":
+                    _add_check(
+                        checks,
+                        "FAIL",
+                        "live_smoke",
+                        (
+                            f"Trace parse error ({tpe}): stream may use vendor-specific SSE event names; "
+                            "switch sse.protocol to custom_sse (with event_mapping) or dom_only in site-profile.yaml."
+                        ),
+                    )
+                else:
+                    _add_check(checks, "FAIL", "live_smoke", f"Trace parse error: {tpe}")
             else:
                 _add_check(
                     checks,

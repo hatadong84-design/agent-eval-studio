@@ -2,6 +2,17 @@
 
 All notable changes to **Agent Eval Studio** are documented in this file.
 
+## [1.2.3] - 2026-12-27 (Tier 1 Tool Trace Integrity & Headless `inspect` Draft Fixes)
+
+### Fixed
+- **Forward `capture_unsupported` in `GenericWebAdapter` & actionable `doctor --live` hints (`agent_eval/adapters/generic_web.py`, `agent_eval/core/doctor.py`)**: propagated `parsed.capture_unsupported` when aggregating captured streams so unmapped `custom_sse` tool payloads fail closed as `unverified (R03 · capture_unsupported)` instead of `fail (R10)`; enhanced `doctor --live` errors with concrete `tool_name_field` and `custom_sse`/`dom_only` guidance.
+- **Deduplicate repeated `callId` frames & normalize tool statuses (`agent_eval/core/stream_parsers.py`, `agent_eval/core/judge.py`)**: collapsed repeated `(turn, callId)` frames (e.g. `in_progress` → `completed`) in place in `_parse_custom_sse()` and added `_dedupe_tool_calls()` defense-in-depth in `judge.py` so `min_tool_calls` cannot false-pass; normalized success statuses to `"" | ok | success | succeeded | completed | done`; appended `observed tool calls: [...]` to `tool_called` and `tool_args_match` failures.
+- **Stop misclassifying unknown vendor SSEs as `named_sse` (`agent_eval/core/stream_parsers.py`, `agent_eval/core/inspector.py`)**: returned `"unknown"` when an SSE body matches no known schema so `inspect` drafts safely degrade to `dom_only` out of the box; recorded up to 12 `observedSseEvents` in `inspect-report.json` and commented `custom_sse` upgrade hints in `site-profile.yaml`; documented empty `chat.send_selector` Enter-submit behavior.
+- **`inspect --non-interactive` path & hint cleanup + fake-TTY `EOFError` handling (`agent_eval/core/inspector.py`)**: converted `storage_state` to a path relative to `--out-dir` (`resolve_storage_state_relpath()`); suppressed redundant `drawerClickHint` when explicit `--click` selectors are passed; caught `EOFError` on both interactive `input()` prompts and closed the browser cleanly with `--non-interactive --storage-state` guidance.
+
+### Changed
+- **Docs & version sync (`docs/CONFIG_REFERENCE.md`, `README.md`, `README_CN.md`, `pyproject.toml`, `agent_eval/__init__.py`)**: documented tool success status normalization, `(turn, callId)` deduplication, exact MCP tool-name matching, and empty `send_selector` semantics; bumped version to `1.2.3`.
+
 ## [1.2.2] - 2026-12-27 (SPA Auth-Wall Race, `custom_sse` Anti-Fake Trace, Non-Interactive `inspect`, Schema Validation & Bilingual Report Polish)
 
 ### Fixed
